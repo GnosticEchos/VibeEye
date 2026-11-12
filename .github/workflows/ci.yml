@@ -33,11 +33,51 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run clippy
+      - name: Run clippy (all features)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+  feature-matrix:
+    name: Feature Matrix (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: no-features
+            args: --no-default-features
+          - name: surrealdb
+            args: --no-default-features --features surrealdb
+          - name: embeddings
+            args: --no-default-features --features surrealdb,embeddings
+          - name: servo
+            args: --no-default-features --features servo
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (Servo/Fontconfig)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev cmake
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check compilation
+        run: cargo check -p vibeeye-app -p vibeeye-core ${{ matrix.args }}
+
+      - name: Run tests
+        # Servo-only combos only get a compile check: Servo tests need an
+        # enlarged stack and run in the full-suite job instead.
+        if: matrix.name != 'servo'
+        run: cargo test -p vibeeye-app -p vibeeye-core ${{ matrix.args }}
+
   test:
-    name: Test Suite
+    name: Test Suite (default features)
     runs-on: ubuntu-latest
     needs: quality
     steps:
@@ -58,8 +98,111 @@ jobs:
       - name: Run library tests (without Servo - avoids SpiderMonkey TLS stack overflow)
         run: cargo test --package vibeeye-app --package vibeeye-core
 
-      # Note: CLI and MCP tests require Servo which needs larger stack size.
-      # Servo's SpiderMonkey allocates ~8MB TLS per thread, exceeding the
-      # default test harness thread stack. Run these only when needed.
-      # To test Servo locally: ulimit -s 32768 && cargo test --features servo
+  test-all-features:
+    name: Test Suite (all features, CLI + MCP)
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
+      - name: Install system dependencies (Servo/Fontconfig)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev cmake
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run full workspace tests (enlarged stack for SpiderMonkey TLS)
+        run: |
+          ulimit -s 32768
+          cargo test --workspace --all-features
+
+  audit:
+    name: Security Audit (cargo audit)
+    runs-on: ubuntu-latest
+    # Non-blocking until the 16 known transitive advisories are triaged
+    # (see docs/AUDIT_TRIAGE.md).
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Run audit
+        run: cargo audit
+
+  coverage:
+    name: Coverage (llvm-cov)
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (Servo/Fontconfig)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev cmake
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Cache cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-llvm-cov
+        run: cargo install cargo-llvm-cov --locked
+
+      - name: Generate coverage (all features, enlarged stack)
+        run: |
+          ulimit -s 32768
+          cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
+          cargo llvm-cov report --workspace --all-features
+
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lcov.info
+          path: lcov.info
+
+  servo-smoke:
+    name: Real Servo Smoke Test
+    runs-on: ubuntu-latest
+    needs: quality
+    # Non-blocking while Servo-on-CI stability is evaluated
+    # (docs/FOUNDATION_PLAN.md Phase 0.5).
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (Servo/Fontconfig)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev cmake
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release -p vibeeye-cli
+
+      - name: Snapshot a static page with real Servo
+        run: |
+          ulimit -s 32768
+          timeout 120 ./target/release/vibe-eye snapshot https://example.com

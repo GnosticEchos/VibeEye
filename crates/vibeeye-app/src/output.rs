@@ -1,7 +1,28 @@
+//! Output sinks and the shared crawl-result contract.
+//!
+//! These types are intentionally independent of the browser engine so that
+//! database and embedding features compile without the `servo` feature.
+
 use crate::Result;
-use crate::crawl::CrawlResult;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
+
+/// Result emitted for each successfully crawled page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrawlResult {
+    pub url: String,
+    pub depth: u32,
+    pub content: String,
+    pub format: String,
+    pub title: Option<String>,
+    pub links_found: usize,
+    pub error: Option<String>,
+    pub http_status: Option<u16>,
+    pub local_storage: Option<HashMap<String, String>>,
+    pub meta: Option<serde_json::Value>,
+}
 
 /// Abstract output sink for crawl results.
 #[async_trait::async_trait]
@@ -90,9 +111,30 @@ impl CrawlOutput for DirectoryOutput {
             tokio::fs::write(&filepath, &result.content)
                 .await
                 .map_err(|e| crate::Error::InvalidInput(format!("failed to write file: {e}")))?;
-            manifest.push(crate::crawl::build_manifest_entry(result, &filename));
+            manifest.push(build_manifest_entry(result, &filename));
         }
 
-        crate::crawl::write_manifest(&self.dir, &manifest).await
+        write_manifest(&self.dir, &manifest).await
     }
+}
+
+pub fn build_manifest_entry(result: &CrawlResult, filename: &str) -> serde_json::Value {
+    serde_json::json!({
+        "url": result.url,
+        "file": filename,
+        "depth": result.depth,
+        "title": result.title,
+        "links_found": result.links_found,
+        "error": result.error,
+    })
+}
+
+pub async fn write_manifest(dir: &std::path::Path, manifest: &[serde_json::Value]) -> Result<()> {
+    let path = dir.join("manifest.json");
+    let json = serde_json::to_string_pretty(manifest)
+        .map_err(|e| crate::Error::InvalidInput(format!("failed to serialize manifest: {e}")))?;
+    tokio::fs::write(&path, json)
+        .await
+        .map_err(|e| crate::Error::InvalidInput(format!("failed to write manifest: {e}")))?;
+    Ok(())
 }

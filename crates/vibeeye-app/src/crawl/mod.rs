@@ -7,22 +7,21 @@ use crate::Result;
 use crate::browser::BrowserSession;
 use crate::extraction;
 use crate::tools::common::PageCapture;
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::fs;
 use tokio::sync::Semaphore;
 use tracing::{debug, info, warn};
 use url::Url;
 use vibeeye_core::ContentFormat;
 
 mod links;
-pub mod output;
 pub mod robots;
 pub mod sitemap;
 pub mod validator;
 
+pub use crate::output;
+pub use crate::output::{CrawlResult, build_manifest_entry, write_manifest};
 pub use links::{extract_links, is_same_origin, normalize_url};
 
 /// Options that drive a crawl job.
@@ -45,21 +44,6 @@ pub struct CrawlOptions {
     pub use_sitemap: bool,
     pub settle_ms: u64,
     pub outputs: Vec<std::sync::Arc<dyn output::CrawlOutput>>,
-}
-
-/// Result emitted for each successfully crawled page.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CrawlResult {
-    pub url: String,
-    pub depth: u32,
-    pub content: String,
-    pub format: String,
-    pub title: Option<String>,
-    pub links_found: usize,
-    pub error: Option<String>,
-    pub http_status: Option<u16>,
-    pub local_storage: Option<HashMap<String, String>>,
-    pub meta: Option<serde_json::Value>,
 }
 
 /// Run a BFS crawl starting from `opts.url`.
@@ -612,27 +596,6 @@ async fn emit_results(results: &[CrawlResult], opts: &CrawlOptions) -> Result<()
     for output in &opts.outputs {
         output.emit_results(results).await?;
     }
-    Ok(())
-}
-
-pub fn build_manifest_entry(result: &CrawlResult, filename: &str) -> serde_json::Value {
-    serde_json::json!({
-        "url": result.url,
-        "file": filename,
-        "depth": result.depth,
-        "title": result.title,
-        "links_found": result.links_found,
-        "error": result.error,
-    })
-}
-
-pub async fn write_manifest(dir: &std::path::Path, manifest: &[serde_json::Value]) -> Result<()> {
-    let path = dir.join("manifest.json");
-    let json = serde_json::to_string_pretty(manifest)
-        .map_err(|e| crate::Error::InvalidInput(format!("failed to serialize manifest: {e}")))?;
-    fs::write(&path, json)
-        .await
-        .map_err(|e| crate::Error::InvalidInput(format!("failed to write manifest: {e}")))?;
     Ok(())
 }
 

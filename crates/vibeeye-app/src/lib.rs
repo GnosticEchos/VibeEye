@@ -19,6 +19,7 @@ pub mod discovery;
 pub mod embed;
 pub mod error;
 pub mod extraction;
+pub mod output;
 #[cfg(feature = "embeddings")]
 pub mod progress;
 pub mod tool_registry;

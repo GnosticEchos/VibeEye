@@ -3,10 +3,10 @@ use chrono::Utc;
 use std::collections::HashMap;
 use surrealdb::types::RecordId;
 
-use crate::crawl::CrawlResult;
 use crate::db::client::DbClient;
 use crate::db::models::PageRecord;
 use crate::db::util::derive_group;
+use crate::output::CrawlResult;
 
 /// Persists crawl results into SurrealDB.
 #[derive(Debug, Clone)]
@@ -77,12 +77,15 @@ impl SurrealOutput {
 }
 
 #[async_trait::async_trait]
-impl crate::crawl::output::CrawlOutput for SurrealOutput {
+impl crate::output::CrawlOutput for SurrealOutput {
     async fn emit_results(&self, results: &[CrawlResult]) -> crate::Result<()> {
         let page_ids = self
             .emit_pages_batch(results)
             .await
             .map_err(|e| crate::Error::Database(e.to_string()))?;
+
+        #[cfg(not(feature = "embeddings"))]
+        let _ = &page_ids;
 
         #[cfg(feature = "embeddings")]
         if let Some(config) = &self.embed_config
