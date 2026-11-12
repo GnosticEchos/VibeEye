@@ -63,33 +63,36 @@ impl DbClient {
     pub async fn reset_group(&self, group: &str) -> Result<()> {
         // Use indexed SELECT subqueries because DELETE WHERE does not use
         // indexes as of SurrealDB v3 (fixed planned for v2.3.0+).
-        self.inner
-            .query("DELETE (SELECT id FROM page WHERE `group` = $group)")
+        // Chunk deletion is unconditional: a SurrealDB-only build can still
+        // operate on a database that already contains chunks.
+        let response = self
+            .inner
+            .query(
+                "BEGIN;
+                 DELETE (SELECT id FROM page WHERE `group` = $group);
+                 DELETE (SELECT id FROM discovered WHERE `group` = $group);
+                 DELETE (SELECT id FROM chunk WHERE `group` = $group);
+                 COMMIT;",
+            )
             .bind(("group", group.to_string()))
             .await?;
-        self.inner
-            .query("DELETE (SELECT id FROM discovered WHERE `group` = $group)")
-            .bind(("group", group.to_string()))
-            .await?;
-        #[cfg(feature = "embeddings")]
-        self.inner
-            .query("DELETE (SELECT id FROM chunk WHERE `group` = $group)")
-            .bind(("group", group.to_string()))
-            .await?;
+        response.check()?;
         Ok(())
     }
 
     /// Reset everything (all groups). Used with extreme caution.
     pub async fn reset_all(&self) -> Result<()> {
-        self.inner.query("REMOVE TABLE IF EXISTS page").await?;
-        self.inner
-            .query("REMOVE TABLE IF EXISTS discovered")
-            .await?;
-        #[cfg(feature = "embeddings")]
-        self.inner.query("REMOVE TABLE IF EXISTS chunk").await?;
-        self.inner
-            .query("DELETE db_metadata WHERE key = 'schema_version'")
-            .await?;
+        // DDL statements cannot run inside a transaction; each is checked
+        // individually so failures surface instead of being silently ignored.
+        for stmt in [
+            "REMOVE TABLE IF EXISTS page",
+            "REMOVE TABLE IF EXISTS discovered",
+            "REMOVE TABLE IF EXISTS chunk",
+            "DELETE db_metadata",
+        ] {
+            let response = self.inner.query(stmt).await?;
+            response.check()?;
+        }
         Ok(())
     }
 }

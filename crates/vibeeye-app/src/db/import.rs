@@ -145,7 +145,7 @@ mod tests {
     #[tokio::test]
     async fn test_import_surql_single_page() -> Result<()> {
         let db = DbClient::connect_mem().await?;
-        db.use_ns_db("test", "test").await?;
+        db.use_ns_db("test", &crate::db::unique_test_db()).await?;
         db.bootstrap().await?;
 
         let mut file = tempfile::NamedTempFile::with_suffix(".surql")?;
@@ -167,7 +167,7 @@ mod tests {
     #[tokio::test]
     async fn test_import_surql_rejects_invalid_syntax() -> Result<()> {
         let db = DbClient::connect_mem().await?;
-        db.use_ns_db("test", "test").await?;
+        db.use_ns_db("test", &crate::db::unique_test_db()).await?;
         db.bootstrap().await?;
 
         let mut file = tempfile::NamedTempFile::with_suffix(".surql")?;

@@ -16,3 +16,16 @@ pub mod util;
 pub use client::DbClient;
 pub use models::{LinkRecord, PageRecord, QueryResult};
 pub use output::SurrealOutput;
+
+#[cfg(test)]
+pub(crate) fn unique_test_db() -> String {
+    // mem:// connections share one in-process store, so parallel tests need
+    // distinct databases to isolate schema and data.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "t{}_{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    )
+}

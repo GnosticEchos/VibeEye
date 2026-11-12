@@ -76,7 +76,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
 
     const EMIT_BATCH_SIZE: usize = 50;
     let emit_semaphore = Arc::new(Semaphore::new(2));
-    let mut emit_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let mut emit_handles: Vec<tokio::task::JoinHandle<Result<()>>> = Vec::new();
 
     while let Some((url, depth)) = queue.pop_front() {
         if let Some(max) = opts.max_pages
@@ -129,9 +129,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             let sem = emit_semaphore.clone();
             let handle = tokio::spawn(async move {
                 let _permit = sem.acquire().await;
-                if let Err(e) = emit_results(&batch, &opts).await {
-                    tracing::error!(error = %e, "background emit failed");
-                }
+                emit_results(&batch, &opts).await
             });
             emit_handles.push(handle);
         }
@@ -142,10 +140,25 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         emit_results(&results, &opts).await?;
     }
 
-    // Wait for all background emit tasks to finish
+    // Wait for all background emit tasks; any sink failure fails the crawl.
+    let mut first_emit_error: Option<crate::Error> = None;
     for handle in emit_handles {
-        if let Err(e) = handle.await {
-            tracing::error!(error = %e, "emit task panicked");
+        match handle.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                tracing::error!(error = %e, "background emit failed");
+                if first_emit_error.is_none() {
+                    first_emit_error = Some(e);
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "emit task panicked");
+                if first_emit_error.is_none() {
+                    first_emit_error = Some(crate::Error::InvalidInput(format!(
+                        "emit task panicked: {e}"
+                    )));
+                }
+            }
         }
     }
 
@@ -157,6 +170,10 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         errors = total_errors,
         "crawl complete"
     );
+
+    if let Some(e) = first_emit_error {
+        return Err(e);
+    }
 
     Ok(())
 }

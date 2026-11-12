@@ -20,17 +20,20 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
 
 /// Run all pending migrations in order.
 pub async fn run_all(db: &Surreal<Any>) -> Result<()> {
-    // Ensure metadata table exists so we can track version
-    db.query(
-        r#"
-        DEFINE TABLE db_metadata TYPE NORMAL SCHEMAFULL PERMISSIONS NONE;
-        DEFINE FIELD key ON db_metadata TYPE string ASSERT $value != NONE PERMISSIONS FULL;
-        DEFINE FIELD value ON db_metadata TYPE string PERMISSIONS FULL;
-        DEFINE FIELD updated_at ON db_metadata TYPE datetime DEFAULT time::now() PERMISSIONS FULL;
-        DEFINE INDEX idx_metadata_key ON db_metadata FIELDS key UNIQUE;
+    // Ensure metadata table exists so we can track version.
+    // IF NOT EXISTS: bootstrap runs on every startup against an existing DB.
+    let response = db
+        .query(
+            r#"
+        DEFINE TABLE IF NOT EXISTS db_metadata TYPE NORMAL SCHEMAFULL PERMISSIONS NONE;
+        DEFINE FIELD IF NOT EXISTS key ON db_metadata TYPE string ASSERT $value != NONE PERMISSIONS FULL;
+        DEFINE FIELD IF NOT EXISTS value ON db_metadata TYPE string PERMISSIONS FULL;
+        DEFINE FIELD IF NOT EXISTS updated_at ON db_metadata TYPE datetime DEFAULT time::now() PERMISSIONS FULL;
+        DEFINE INDEX IF NOT EXISTS idx_metadata_key ON db_metadata FIELDS key UNIQUE;
         "#,
-    )
-    .await?;
+        )
+        .await?;
+    response.check()?;
 
     let current = get_version(db).await?;
 
@@ -38,7 +41,8 @@ pub async fn run_all(db: &Surreal<Any>) -> Result<()> {
         // Compare versions lexicographically (001 < 002)
         if name > &current.as_str() {
             tracing::info!(migration = name, "applying schema migration");
-            db.query(*sql).await?;
+            let response = db.query(*sql).await?;
+            response.check()?;
             set_version(db, name).await?;
         }
     }
@@ -55,10 +59,14 @@ async fn get_version(db: &Surreal<Any>) -> Result<String> {
 }
 
 async fn set_version(db: &Surreal<Any>, version: &str) -> Result<()> {
-    db.query(
-        "UPSERT db_metadata SET value = $version, updated_at = time::now() WHERE key = 'schema_version'"
-    )
-    .bind(("version", version))
-    .await?;
+    // SET must include `key`: UPSERT ... WHERE creates a fresh record when no
+    // match exists, and without `key` the insert violates the schema.
+    let response = db
+        .query(
+            "UPSERT db_metadata SET key = 'schema_version', value = $version, updated_at = time::now() WHERE key = 'schema_version'"
+        )
+        .bind(("version", version))
+        .await?;
+    response.check()?;
     Ok(())
 }

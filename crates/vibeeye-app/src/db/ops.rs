@@ -35,15 +35,24 @@ fn extract_match_snippet(content: &str, query: &str, max_len: usize) -> String {
         .filter(|t| !t.is_empty())
         .collect();
 
+    // Work in char indices: lowercasing can change byte lengths (e.g. 'İ'),
+    // so byte offsets from the lowercased copy are not valid slice bounds
+    // for the original content.
     let content_lower = content.to_lowercase();
-    let start = find_first_term_pos(&content_lower, &terms).unwrap_or(0);
-    let (adjusted_start, snippet_end) = compute_snippet_bounds(start, content.len(), max_len);
+    let byte_pos = find_first_term_pos(&content_lower, &terms).unwrap_or(0);
+    let char_pos = content_lower[..byte_pos].chars().count();
+    let total_chars = content.chars().count();
+    let (adjusted_start, snippet_end) = compute_snippet_bounds(char_pos, total_chars, max_len);
 
-    let mut snippet = content[adjusted_start..snippet_end].to_string();
+    let mut snippet: String = content
+        .chars()
+        .skip(adjusted_start)
+        .take(snippet_end - adjusted_start)
+        .collect();
     if adjusted_start > 0 {
         snippet.insert_str(0, "...");
     }
-    if snippet_end < content.len() {
+    if snippet_end < total_chars {
         snippet.push_str("...");
     }
     snippet
@@ -167,7 +176,8 @@ impl DbClient {
             query = query.bind((format!("anchor_text{i}"), link.anchor_text.clone()));
             query = query.bind((format!("discovered_at{i}"), link.discovered_at));
         }
-        query.await?;
+        let response = query.await?;
+        response.check()?;
         Ok(())
     }
 
@@ -228,11 +238,13 @@ impl DbClient {
         url: &str,
         meta: Option<serde_json::Value>,
     ) -> Result<()> {
-        self.query("UPDATE page SET meta = $meta WHERE url = $url AND `group` = $group")
+        let response = self
+            .query("UPDATE page SET meta = $meta WHERE url = $url AND `group` = $group")
             .bind(("group", group.to_string()))
             .bind(("url", url.to_string()))
             .bind(("meta", meta))
             .await?;
+        response.check()?;
         Ok(())
     }
 
@@ -294,14 +306,21 @@ impl DbClient {
 
 #[cfg(feature = "embeddings")]
 impl DbClient {
-    /// Insert chunks for a page in a single batched query.
-    /// Capped at 500 chunks per call to avoid SurrealDB HNSW index thrashing.
+    /// Insert chunks for a page, batched in groups of 500 to avoid
+    /// SurrealDB HNSW index thrashing. Every chunk is inserted — nothing
+    /// is silently dropped.
     pub async fn insert_chunks(&self, chunks: &[crate::db::models::ChunkRecord]) -> Result<()> {
+        const MAX_PER_BATCH: usize = 500;
+        for batch in chunks.chunks(MAX_PER_BATCH) {
+            self.insert_chunk_batch(batch).await?;
+        }
+        Ok(())
+    }
+
+    async fn insert_chunk_batch(&self, chunks: &[crate::db::models::ChunkRecord]) -> Result<()> {
         if chunks.is_empty() {
             return Ok(());
         }
-        const MAX_PER_BATCH: usize = 500;
-        let chunks = &chunks[..chunks.len().min(MAX_PER_BATCH)];
 
         let mut parts = Vec::with_capacity(chunks.len());
         for (i, _) in chunks.iter().enumerate() {
@@ -325,19 +344,70 @@ impl DbClient {
             query = query.bind((format!("dimensions{i}"), chunk.dimensions));
             query = query.bind((format!("created_at{i}"), chunk.created_at));
         }
-        tokio::time::timeout(std::time::Duration::from_secs(120), query)
+        let response = tokio::time::timeout(std::time::Duration::from_secs(120), query)
             .await
             .map_err(|_| {
                 crate::Error::InvalidInput("chunk insert timed out after 120s".into())
             })??;
+        response.check()?;
         Ok(())
     }
 
     /// Delete all chunks for a specific page.
     pub async fn delete_chunks_for_page(&self, page_id: &surrealdb::types::RecordId) -> Result<()> {
-        self.query("DELETE chunk WHERE page = $page_id")
+        let response = self
+            .query("DELETE chunk WHERE page = $page_id")
             .bind(("page_id", page_id.clone()))
             .await?;
+        response.check()?;
+        Ok(())
+    }
+
+    /// Atomically replace all chunks for a page: delete old, insert new,
+    /// in a single transaction. A failed insert preserves the previous
+    /// generation.
+    pub async fn replace_chunks_for_page(
+        &self,
+        page_id: &surrealdb::types::RecordId,
+        chunks: &[crate::db::models::ChunkRecord],
+    ) -> Result<()> {
+        if chunks.is_empty() {
+            return self.delete_chunks_for_page(page_id).await;
+        }
+        let mut parts = Vec::with_capacity(chunks.len());
+        for (i, _) in chunks.iter().enumerate() {
+            parts.push(format!(
+                "{{ group: $group{i}, page: $page{i}, chunk_index: $chunk_index{i}, \
+                 chunk_text: $chunk_text{i}, heading_path: $heading_path{i}, \
+                 embedding: $embedding{i}, model: $model{i}, \
+                 dimensions: $dimensions{i}, created_at: $created_at{i} }}"
+            ));
+        }
+        let sql = format!(
+            "BEGIN;
+             DELETE chunk WHERE page = $page_id;
+             INSERT INTO chunk [{}];
+             COMMIT;",
+            parts.join(", ")
+        );
+        let mut query = self.query(&sql).bind(("page_id", page_id.clone()));
+        for (i, chunk) in chunks.iter().enumerate() {
+            query = query.bind((format!("group{i}"), chunk.group.clone()));
+            query = query.bind((format!("page{i}"), chunk.page.clone()));
+            query = query.bind((format!("chunk_index{i}"), chunk.chunk_index));
+            query = query.bind((format!("chunk_text{i}"), chunk.chunk_text.clone()));
+            query = query.bind((format!("heading_path{i}"), chunk.heading_path.clone()));
+            query = query.bind((format!("embedding{i}"), chunk.embedding.clone()));
+            query = query.bind((format!("model{i}"), chunk.model.clone()));
+            query = query.bind((format!("dimensions{i}"), chunk.dimensions));
+            query = query.bind((format!("created_at{i}"), chunk.created_at));
+        }
+        let response = tokio::time::timeout(std::time::Duration::from_secs(120), query)
+            .await
+            .map_err(|_| {
+                crate::Error::InvalidInput("chunk replacement timed out after 120s".into())
+            })??;
+        response.check()?;
         Ok(())
     }
 
@@ -620,10 +690,34 @@ mod tests {
     use super::*;
     use chrono::Utc;
 
+    #[test]
+    fn test_snippet_multibyte_content_does_not_panic() {
+        let content = "Ünïcödé content with İstanbul and emoji 🦀🦀🦀 repeated many times over \
+                       to exceed the snippet window length easily and force boundary math 🦀🦀🦀";
+        let snippet = extract_match_snippet(content, "emoji", 40);
+        assert!(snippet.contains("emoji"));
+    }
+
+    #[test]
+    fn test_snippet_no_match_returns_prefix() {
+        let content: String = "a🦀".repeat(200);
+        let snippet = extract_match_snippet(&content, "zzz", 50);
+        assert!(snippet.ends_with("..."));
+        assert!(snippet.chars().count() <= 53);
+    }
+
+    #[test]
+    fn test_snippet_case_folding_length_change() {
+        // 'İ' lowercases to 'i\u{307}' (2 chars); offsets must remain valid.
+        let content = format!("{} İSTANBUL {}", "x".repeat(300), "y".repeat(300));
+        let snippet = extract_match_snippet(&content, "stanbul", 60);
+        assert!(snippet.contains("İSTANBUL"));
+    }
+
     #[tokio::test]
     async fn test_insert_and_search() -> Result<()> {
         let db = DbClient::connect_mem().await?;
-        db.use_ns_db("test", "test").await?;
+        db.use_ns_db("test", &crate::db::unique_test_db()).await?;
         db.bootstrap().await?;
 
         let page = PageRecord {
@@ -648,7 +742,7 @@ mod tests {
     #[tokio::test]
     async fn test_full_pipeline() -> Result<()> {
         let db = DbClient::connect_mem().await?;
-        db.use_ns_db("test", "test").await?;
+        db.use_ns_db("test", &crate::db::unique_test_db()).await?;
         db.bootstrap().await?;
 
         // Insert two pages in the same group
@@ -730,6 +824,150 @@ mod tests {
         assert!(!groups_after.contains(&"blog".to_string()));
         assert!(groups_after.contains(&"docs".to_string()));
 
+        Ok(())
+    }
+
+    #[cfg(feature = "embeddings")]
+    fn make_chunk(
+        page: &surrealdb::types::RecordId,
+        index: i32,
+        text: &str,
+    ) -> crate::db::models::ChunkRecord {
+        crate::db::models::ChunkRecord {
+            group: "g".to_string(),
+            page: page.clone(),
+            chunk_index: index,
+            chunk_text: text.to_string(),
+            heading_path: vec![],
+            embedding: vec![0.1, 0.2, 0.3],
+            model: "test-model".to_string(),
+            dimensions: 3,
+            created_at: Utc::now(),
+        }
+    }
+
+    #[cfg(feature = "embeddings")]
+    async fn count_chunks_for_page(
+        db: &DbClient,
+        page: &surrealdb::types::RecordId,
+    ) -> Result<usize> {
+        let mut resp = db
+            .query("SELECT count() FROM chunk WHERE page = $page GROUP ALL")
+            .bind(("page", page.clone()))
+            .await?;
+        let raw: Vec<serde_json::Value> = resp.take(0)?;
+        Ok(raw
+            .into_iter()
+            .next()
+            .and_then(|v| v["count"].as_u64())
+            .unwrap_or(0) as usize)
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[tokio::test]
+    async fn test_insert_chunks_processes_everything() -> Result<()> {
+        let db = DbClient::connect_mem().await?;
+        db.use_ns_db("test", &crate::db::unique_test_db()).await?;
+        db.bootstrap().await?;
+
+        let page = PageRecord {
+            id: None,
+            group: "g".to_string(),
+            url: "https://example.com/big".to_string(),
+            title: "Big".to_string(),
+            content: "big page".to_string(),
+            depth: 0,
+            format: "markdown".to_string(),
+            crawled_at: Utc::now(),
+            meta: None,
+        };
+        let page_id = db.insert_page(&page).await?;
+
+        let chunks: Vec<_> = (0..1200)
+            .map(|i| make_chunk(&page_id, i, &format!("chunk {i}")))
+            .collect();
+        db.insert_chunks(&chunks).await?;
+
+        assert_eq!(count_chunks_for_page(&db, &page_id).await?, 1200);
+        Ok(())
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[tokio::test]
+    async fn test_replace_chunks_is_atomic_per_batch() -> Result<()> {
+        let db = DbClient::connect_mem().await?;
+        db.use_ns_db("test", &crate::db::unique_test_db()).await?;
+        db.bootstrap().await?;
+
+        let page = PageRecord {
+            id: None,
+            group: "g".to_string(),
+            url: "https://example.com/replace".to_string(),
+            title: "Replace".to_string(),
+            content: "replaceable page".to_string(),
+            depth: 0,
+            format: "markdown".to_string(),
+            crawled_at: Utc::now(),
+            meta: None,
+        };
+        let page_id = db.insert_page(&page).await?;
+
+        let old: Vec<_> = (0..3).map(|i| make_chunk(&page_id, i, "old")).collect();
+        db.insert_chunks(&old).await?;
+        assert_eq!(count_chunks_for_page(&db, &page_id).await?, 3);
+
+        let new: Vec<_> = (0..2).map(|i| make_chunk(&page_id, i, "new")).collect();
+        db.replace_chunks_for_page(&page_id, &new).await?;
+
+        assert_eq!(count_chunks_for_page(&db, &page_id).await?, 2);
+        let mut resp = db
+            .query("SELECT chunk_text FROM chunk WHERE page = $page ORDER BY chunk_index")
+            .bind(("page", page_id.clone()))
+            .await?;
+        let rows: Vec<serde_json::Value> = resp.take(0)?;
+        assert!(rows.iter().all(|r| r["chunk_text"] == "new"));
+        Ok(())
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[tokio::test]
+    async fn test_replace_chunks_failure_preserves_previous_generation() -> Result<()> {
+        let db = DbClient::connect_mem().await?;
+        db.use_ns_db("test", &crate::db::unique_test_db()).await?;
+        db.bootstrap().await?;
+
+        let page = PageRecord {
+            id: None,
+            group: "g".to_string(),
+            url: "https://example.com/atomic".to_string(),
+            title: "Atomic".to_string(),
+            content: "atomic page".to_string(),
+            depth: 0,
+            format: "markdown".to_string(),
+            crawled_at: Utc::now(),
+            meta: None,
+        };
+        let page_id = db.insert_page(&page).await?;
+
+        let old: Vec<_> = (0..2).map(|i| make_chunk(&page_id, i, "old")).collect();
+        db.insert_chunks(&old).await?;
+
+        // A batch whose INSERT violates schema (wrong embedding type) must roll
+        // back the DELETE as well, preserving the previous generation.
+        let sql = "BEGIN;
+             DELETE chunk WHERE page = $page_id;
+             INSERT INTO chunk [{ group: 'g', page: $page_id, chunk_index: 0,
+                 chunk_text: 'bad', heading_path: [], embedding: 'not-a-vector',
+                 model: 'm', dimensions: 3, created_at: time::now() }];
+             COMMIT;";
+        let response = db.query(sql).bind(("page_id", page_id.clone())).await?;
+        assert!(response.check().is_err(), "bad insert must error");
+
+        assert_eq!(
+            count_chunks_for_page(&db, &page_id).await?,
+            2,
+            "failed replacement must not destroy previous chunks"
+        );
         Ok(())
     }
 }

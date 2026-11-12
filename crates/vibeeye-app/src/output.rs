@@ -81,10 +81,22 @@ impl CrawlOutput for StdoutOutput {
 }
 
 /// Write results to a directory with a manifest.json.
+///
+/// Numbering and the manifest persist across `emit_results` calls, so batches
+/// never overwrite each other. If the directory already contains a manifest
+/// from a previous run, numbering continues after the highest existing index.
 #[derive(Debug, Clone)]
 pub struct DirectoryOutput {
     dir: PathBuf,
     ext: String,
+    state: std::sync::Arc<tokio::sync::Mutex<DirectoryState>>,
+}
+
+#[derive(Debug, Default)]
+struct DirectoryState {
+    next_index: usize,
+    manifest: Vec<serde_json::Value>,
+    initialized: bool,
 }
 
 impl DirectoryOutput {
@@ -92,6 +104,7 @@ impl DirectoryOutput {
         Self {
             dir,
             ext: ext.into(),
+            state: std::sync::Arc::new(tokio::sync::Mutex::new(DirectoryState::default())),
         }
     }
 }
@@ -103,19 +116,44 @@ impl CrawlOutput for DirectoryOutput {
             crate::Error::InvalidInput(format!("failed to create output directory: {e}"))
         })?;
 
-        let mut manifest: Vec<serde_json::Value> = Vec::new();
+        let mut state = self.state.lock().await;
 
-        for (idx, result) in results.iter().enumerate() {
-            let filename = format!("{:04}.{}", idx + 1, self.ext);
+        if !state.initialized {
+            let existing = read_existing_manifest(&self.dir).await;
+            state.next_index = existing
+                .iter()
+                .filter_map(|entry| {
+                    entry
+                        .get("file")
+                        .and_then(|f| f.as_str())
+                        .and_then(|f| f.split('.').next()?.parse::<usize>().ok())
+                })
+                .max()
+                .unwrap_or(0);
+            state.manifest = existing;
+            state.initialized = true;
+        }
+
+        for result in results {
+            state.next_index += 1;
+            let filename = format!("{:04}.{}", state.next_index, self.ext);
             let filepath = self.dir.join(&filename);
             tokio::fs::write(&filepath, &result.content)
                 .await
                 .map_err(|e| crate::Error::InvalidInput(format!("failed to write file: {e}")))?;
-            manifest.push(build_manifest_entry(result, &filename));
+            state.manifest.push(build_manifest_entry(result, &filename));
         }
 
-        write_manifest(&self.dir, &manifest).await
+        write_manifest(&self.dir, &state.manifest).await
     }
+}
+
+async fn read_existing_manifest(dir: &std::path::Path) -> Vec<serde_json::Value> {
+    let path = dir.join("manifest.json");
+    let Ok(json) = tokio::fs::read_to_string(&path).await else {
+        return Vec::new();
+    };
+    serde_json::from_str(&json).unwrap_or_default()
 }
 
 pub fn build_manifest_entry(result: &CrawlResult, filename: &str) -> serde_json::Value {
@@ -137,4 +175,82 @@ pub async fn write_manifest(dir: &std::path::Path, manifest: &[serde_json::Value
         .await
         .map_err(|e| crate::Error::InvalidInput(format!("failed to write manifest: {e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_result(url: &str, content: &str) -> CrawlResult {
+        CrawlResult {
+            url: url.to_string(),
+            depth: 0,
+            content: content.to_string(),
+            format: "markdown".to_string(),
+            title: None,
+            links_found: 0,
+            error: None,
+            http_status: Some(200),
+            local_storage: None,
+            meta: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_directory_output_batches_do_not_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = DirectoryOutput::new(dir.path().to_path_buf(), "md");
+
+        let batch1: Vec<CrawlResult> = (1..=50)
+            .map(|i| make_result(&format!("https://example.com/{i}"), &format!("page {i}")))
+            .collect();
+        let batch2: Vec<CrawlResult> = (51..=101)
+            .map(|i| make_result(&format!("https://example.com/{i}"), &format!("page {i}")))
+            .collect();
+
+        output.emit_results(&batch1).await.unwrap();
+        output.emit_results(&batch2).await.unwrap();
+
+        for i in 1..=101 {
+            let path = dir.path().join(format!("{i:04}.md"));
+            assert!(path.exists(), "missing {path:?}");
+            let content = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(content, format!("page {i}"));
+        }
+
+        let manifest: Vec<serde_json::Value> = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest.len(), 101);
+        assert_eq!(manifest[0]["file"], "0001.md");
+        assert_eq!(manifest[100]["file"], "0101.md");
+    }
+
+    #[tokio::test]
+    async fn test_directory_output_resumes_after_existing_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = DirectoryOutput::new(dir.path().to_path_buf(), "md");
+
+        let batch1 = vec![make_result("https://example.com/1", "page 1")];
+        output.emit_results(&batch1).await.unwrap();
+
+        // A fresh sink instance (new process/run) must continue numbering.
+        let output2 = DirectoryOutput::new(dir.path().to_path_buf(), "md");
+        let batch2 = vec![make_result("https://example.com/2", "page 2")];
+        output2.emit_results(&batch2).await.unwrap();
+
+        assert!(dir.path().join("0001.md").exists());
+        assert!(dir.path().join("0002.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("0001.md")).unwrap(),
+            "page 1"
+        );
+
+        let manifest: Vec<serde_json::Value> = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest.len(), 2);
+    }
 }

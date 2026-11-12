@@ -88,10 +88,12 @@ impl crate::output::CrawlOutput for SurrealOutput {
         let _ = &page_ids;
 
         #[cfg(feature = "embeddings")]
-        if let Some(config) = &self.embed_config
-            && let Err(e) = self.embed_and_index(results, &page_ids, config).await
-        {
-            eprintln!("ERROR: embedding post-processing failed: {}", e);
+        if let Some(config) = &self.embed_config {
+            self.embed_and_index(results, &page_ids, config)
+                .await
+                .map_err(|e| {
+                    crate::Error::Database(format!("embedding post-processing failed: {e}"))
+                })?;
         }
 
         Ok(())
@@ -157,21 +159,11 @@ impl SurrealOutput {
             .collect();
 
         let mut entries = Vec::new();
-        const MAX_CHUNKS_PER_PAGE: usize = 1000;
         for result in eligible {
             let page_id = page_ids.get(&result.url).unwrap().clone();
-            let mut chunks = chunker.chunk(&result.content);
+            let chunks = chunker.chunk(&result.content);
             if chunks.is_empty() {
                 continue;
-            }
-            if chunks.len() > MAX_CHUNKS_PER_PAGE {
-                tracing::warn!(
-                    url = %result.url,
-                    chunks = chunks.len(),
-                    max = MAX_CHUNKS_PER_PAGE,
-                    "truncating chunks for page"
-                );
-                chunks.truncate(MAX_CHUNKS_PER_PAGE);
             }
             for (idx, chunk) in chunks.into_iter().enumerate() {
                 entries.push(ChunkEntry {
@@ -267,6 +259,27 @@ impl SurrealOutput {
                     }
                 };
 
+                if embeddings.len() != texts.len() {
+                    monitor.record_error();
+                    return Err(anyhow::anyhow!(
+                        "embedding batch {} returned {} embeddings for {} texts; refusing to zip-truncate",
+                        batch_idx,
+                        embeddings.len(),
+                        texts.len()
+                    ));
+                }
+                if let Some(expected) = known_dim
+                    && let Some(bad) = embeddings.iter().find(|e| e.len() != expected)
+                {
+                    monitor.record_error();
+                    return Err(anyhow::anyhow!(
+                        "embedding batch {} returned a {}-dimensional vector, expected {}",
+                        batch_idx,
+                        bad.len(),
+                        expected
+                    ));
+                }
+
                 let dim = known_dim
                     .unwrap_or_else(|| embeddings.first().map(|e| e.len()).unwrap_or(0))
                     as i32;
@@ -350,13 +363,16 @@ impl SurrealOutput {
         let mut failed_pages = 0;
         let total_inserted = std::sync::atomic::AtomicUsize::new(0);
         for (page_id, records) in by_page {
-            let _ = self.client.delete_chunks_for_page(&page_id).await;
             let count = records.len();
-            tracing::debug!(chunk_count = count, ?page_id, "inserting chunks for page");
-            match self.client.insert_chunks(&records).await {
+            tracing::debug!(chunk_count = count, ?page_id, "replacing chunks for page");
+            match self
+                .client
+                .replace_chunks_for_page(&page_id, &records)
+                .await
+            {
                 Ok(()) => {
                     total_inserted.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
-                    tracing::debug!(chunk_count = count, "chunks inserted successfully");
+                    tracing::debug!(chunk_count = count, "chunks replaced successfully");
                 }
                 Err(e) => {
                     failed_pages += 1;
@@ -364,13 +380,18 @@ impl SurrealOutput {
                         chunk_count = count,
                         ?page_id,
                         error = %e,
-                        "chunk insertion failed"
+                        "chunk replacement failed"
                     );
                 }
             }
         }
         if failed_pages > 0 {
-            tracing::warn!(failed_pages, "pages failed chunk insertion");
+            progress.lock().unwrap().finish();
+            monitor.report();
+            return Err(anyhow::anyhow!(
+                "chunk replacement failed for {} page(s); previous chunks were preserved",
+                failed_pages
+            ));
         }
 
         progress.lock().unwrap().finish();

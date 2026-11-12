@@ -19,10 +19,14 @@ pub async fn get_metadata(db: &Surreal<Any>, key: &str) -> Result<Option<String>
 
 /// Write a metadata value by key.
 pub async fn set_metadata(db: &Surreal<Any>, key: &str, value: &str) -> Result<()> {
-    db.query("UPSERT db_metadata SET `value` = $value, updated_at = time::now() WHERE key = $key")
+    // SET must include `key`: UPSERT ... WHERE creates a fresh record when no
+    // match exists, and without `key` the insert violates the schema.
+    let response = db
+        .query("UPSERT db_metadata SET key = $key, `value` = $value, updated_at = time::now() WHERE key = $key")
         .bind(("key", key))
         .bind(("value", value))
         .await?;
+    response.check()?;
     Ok(())
 }
 
@@ -39,14 +43,16 @@ pub async fn ensure_hnsw_index(db: &Surreal<Any>, dimension: usize) -> Result<()
     // First creation — just create the index, no need to delete anything.
     if current.is_none() {
         // Remove any orphaned index first, then create fresh.
-        let _ = db
+        let response = db
             .query("REMOVE INDEX IF EXISTS hnsw_chunk_embedding ON chunk")
-            .await;
+            .await?;
+        response.check()?;
         let sql = format!(
             "DEFINE INDEX hnsw_chunk_embedding ON chunk FIELDS embedding HNSW DIMENSION {} DIST COSINE TYPE F32 EFC 150 M 12",
             dimension
         );
-        db.query(&sql).await?;
+        let response = db.query(&sql).await?;
+        response.check()?;
         set_metadata(db, "hnsw_dimension", &dimension.to_string()).await?;
         tracing::info!(dimension = dimension, "created HNSW index");
         return Ok(());
@@ -59,17 +65,20 @@ pub async fn ensure_hnsw_index(db: &Surreal<Any>, dimension: usize) -> Result<()
         "recreating HNSW index for changed embedding dimension"
     );
 
-    let _ = db
+    let response = db
         .query("REMOVE INDEX IF EXISTS hnsw_chunk_embedding ON chunk")
-        .await;
+        .await?;
+    response.check()?;
 
-    db.query("DELETE chunk").await?;
+    let response = db.query("DELETE chunk").await?;
+    response.check()?;
 
     let sql = format!(
         "DEFINE INDEX hnsw_chunk_embedding ON chunk FIELDS embedding HNSW DIMENSION {} DIST COSINE TYPE F32 EFC 150 M 12",
         dimension
     );
-    db.query(&sql).await?;
+    let response = db.query(&sql).await?;
+    response.check()?;
 
     set_metadata(db, "hnsw_dimension", &dimension.to_string()).await?;
     Ok(())

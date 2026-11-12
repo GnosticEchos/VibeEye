@@ -84,9 +84,24 @@ impl PageValidator {
         if !self.check_robots_noindex {
             return Ok(());
         }
-        let lower = html.to_lowercase();
-        if lower.contains("noindex") && lower.contains("<meta") && lower.contains("robots") {
-            return Err("robots noindex".to_string());
+        let document = scraper::Html::parse_document(html);
+        let selector = scraper::Selector::parse("meta").expect("static meta selector is valid");
+        for el in document.select(&selector) {
+            let element = el.value();
+            let name = element.attr("name").unwrap_or("");
+            if !name.eq_ignore_ascii_case("robots") {
+                continue;
+            }
+            let Some(content) = element.attr("content") else {
+                continue;
+            };
+            let is_noindex = content
+                .split(',')
+                .map(|d| d.trim().to_lowercase())
+                .any(|d| d == "noindex" || d == "none");
+            if is_noindex {
+                return Err("robots noindex".to_string());
+            }
         }
         Ok(())
     }
@@ -164,6 +179,83 @@ mod tests {
             Some(200),
         );
         assert_eq!(v.validate(&cap), Err("robots noindex".to_string()));
+    }
+
+    #[test]
+    fn test_allows_index_follow_with_noindex_in_body() {
+        let v = PageValidator::default();
+        let cap = make_capture(
+            "SELECT statement",
+            r#"<html><head><meta name="robots" content="index, follow"></head><body>CREATE INDEX ... WITH NOINDEX is a SurrealQL keyword used to build indexes concurrently without blocking</body></html>"#,
+            Some(200),
+        );
+        assert!(v.validate(&cap).is_ok());
+    }
+
+    #[test]
+    fn test_rejects_noindex_nofollow() {
+        let v = PageValidator::default();
+        let cap = make_capture(
+            "OK",
+            r#"<html><head><meta name="robots" content="noindex, nofollow"></head><body>content</body></html>"#,
+            Some(200),
+        );
+        assert_eq!(v.validate(&cap), Err("robots noindex".to_string()));
+    }
+
+    #[test]
+    fn test_rejects_none_directive() {
+        let v = PageValidator::default();
+        let cap = make_capture(
+            "OK",
+            r#"<html><head><meta name="robots" content="none"></head><body>content</body></html>"#,
+            Some(200),
+        );
+        assert_eq!(v.validate(&cap), Err("robots noindex".to_string()));
+    }
+
+    #[test]
+    fn test_allows_mixed_tokens_without_noindex() {
+        let v = PageValidator::default();
+        let cap = make_capture(
+            "OK",
+            r#"<html><head><meta name="robots" content="index, follow, noarchive"></head><body>content</body></html>"#,
+            Some(200),
+        );
+        assert!(v.validate(&cap).is_ok());
+    }
+
+    #[test]
+    fn test_ignores_robots_and_noindex_outside_meta() {
+        let v = PageValidator::default();
+        let cap = make_capture(
+            "OK",
+            r#"<html><body><p>Search engines use robots directives like noindex to control indexing behavior of crawlers</p></body></html>"#,
+            Some(200),
+        );
+        assert!(v.validate(&cap).is_ok());
+    }
+
+    #[test]
+    fn test_rejects_uppercase_robots_meta() {
+        let v = PageValidator::default();
+        let cap = make_capture(
+            "OK",
+            r#"<html><head><META NAME="ROBOTS" CONTENT="NOINDEX"></head><body>content</body></html>"#,
+            Some(200),
+        );
+        assert_eq!(v.validate(&cap), Err("robots noindex".to_string()));
+    }
+
+    #[test]
+    fn test_ignores_noindex_on_other_bot_meta() {
+        let v = PageValidator::default();
+        let cap = make_capture(
+            "OK",
+            r#"<html><head><meta name="googlebot" content="noindex"><meta name="robots" content="index, follow"></head><body>content</body></html>"#,
+            Some(200),
+        );
+        assert!(v.validate(&cap).is_ok());
     }
 
     #[test]
