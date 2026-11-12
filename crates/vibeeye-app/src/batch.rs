@@ -213,6 +213,7 @@ fn error_result(url: &str, format: &ContentFormat, err: &crate::Error) -> CrawlR
         http_status: None,
         local_storage: None,
         meta: None,
+        links: Vec::new(),
     }
 }
 

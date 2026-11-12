@@ -13,6 +13,8 @@ use crate::output::CrawlResult;
 pub struct SurrealOutput {
     pub client: DbClient,
     pub group: String,
+    /// Active crawl_job record for this run, set by `begin_job`.
+    job_id: std::sync::Arc<tokio::sync::Mutex<Option<RecordId>>>,
     #[cfg(feature = "embeddings")]
     pub embed_config: Option<crate::config::embeddings::EmbeddingConfig>,
 }
@@ -24,6 +26,7 @@ impl SurrealOutput {
         Self {
             client,
             group,
+            job_id: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
             #[cfg(feature = "embeddings")]
             embed_config: None,
         }
@@ -84,8 +87,18 @@ impl crate::output::CrawlOutput for SurrealOutput {
             .await
             .map_err(|e| crate::Error::Database(e.to_string()))?;
 
-        #[cfg(not(feature = "embeddings"))]
-        let _ = &page_ids;
+        let job_id = self.job_id.lock().await.clone();
+
+        // Record every attempted URL (success and failure) for observability.
+        self.client
+            .upsert_crawl_urls(&self.group, job_id.as_ref(), results, &page_ids)
+            .await
+            .map_err(|e| crate::Error::Database(format!("crawl_url persistence failed: {e}")))?;
+
+        // Persist discovered-link edges where both endpoints are known pages.
+        self.persist_links(results, &page_ids)
+            .await
+            .map_err(|e| crate::Error::Database(format!("link persistence failed: {e}")))?;
 
         #[cfg(feature = "embeddings")]
         if let Some(config) = &self.embed_config {
@@ -97,6 +110,70 @@ impl crate::output::CrawlOutput for SurrealOutput {
         }
 
         Ok(())
+    }
+
+    async fn begin_job(&self, seed_url: &str) -> crate::Result<()> {
+        let id = self
+            .client
+            .begin_crawl_job(&self.group, seed_url)
+            .await
+            .map_err(|e| crate::Error::Database(e.to_string()))?;
+        *self.job_id.lock().await = Some(id);
+        Ok(())
+    }
+
+    async fn finish_job(&self, stats: crate::output::JobStats) -> crate::Result<()> {
+        if let Some(id) = self.job_id.lock().await.as_ref() {
+            self.client
+                .finish_crawl_job(id, stats)
+                .await
+                .map_err(|e| crate::Error::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "surrealdb")]
+impl SurrealOutput {
+    /// Persist `page -> discovered -> page` edges for links whose target is a
+    /// known page (in this batch or already in the database).
+    async fn persist_links(
+        &self,
+        results: &[CrawlResult],
+        page_ids: &HashMap<String, RecordId>,
+    ) -> anyhow::Result<()> {
+        let mut unresolved: Vec<String> = Vec::new();
+        for r in results.iter().filter(|r| r.error.is_none()) {
+            for target in &r.links {
+                if !page_ids.contains_key(target) && !unresolved.contains(target) {
+                    unresolved.push(target.clone());
+                }
+            }
+        }
+        let resolved = self
+            .client
+            .resolve_page_ids(&self.group, &unresolved)
+            .await?;
+
+        let mut links = Vec::new();
+        for r in results.iter().filter(|r| r.error.is_none()) {
+            let Some(from) = page_ids.get(&r.url) else {
+                continue;
+            };
+            for target in &r.links {
+                let to = page_ids.get(target).or_else(|| resolved.get(target));
+                if let Some(to) = to {
+                    links.push(crate::db::models::LinkRecord {
+                        group: self.group.clone(),
+                        from_page: from.clone(),
+                        to_page: to.clone(),
+                        anchor_text: None,
+                        discovered_at: Utc::now(),
+                    });
+                }
+            }
+        }
+        self.client.insert_discovered(&links).await
     }
 }
 
@@ -484,5 +561,96 @@ impl EmbedMonitor {
             max_latency_ms = max_ms,
             "embedding server status"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::{CrawlOutput, CrawlResult, JobStats};
+
+    fn result(url: &str, links: Vec<String>, error: Option<String>) -> CrawlResult {
+        CrawlResult {
+            url: url.to_string(),
+            depth: 0,
+            content: format!("content of {url}"),
+            format: "markdown".to_string(),
+            title: Some(url.to_string()),
+            links_found: links.len(),
+            error,
+            http_status: Some(200),
+            local_storage: None,
+            meta: None,
+            links,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_observability_job_urls_and_edges() -> anyhow::Result<()> {
+        let client = DbClient::connect_mem().await?;
+        client
+            .use_ns_db("test", &crate::db::unique_test_db())
+            .await?;
+        client.bootstrap().await?;
+
+        let output = SurrealOutput::new(client.clone(), "https://example.com", Some("g"));
+        output.begin_job("https://example.com").await?;
+
+        let results = vec![
+            result(
+                "https://example.com/a",
+                vec!["https://example.com/b".to_string()],
+                None,
+            ),
+            result("https://example.com/b", vec![], None),
+            result(
+                "https://example.com/broken",
+                vec![],
+                Some("robots noindex".to_string()),
+            ),
+        ];
+        output.emit_results(&results).await?;
+        output
+            .finish_job(JobStats {
+                total: 3,
+                successful: 2,
+                errors: 1,
+                failed: false,
+            })
+            .await?;
+
+        // Job record finalized
+        let mut resp = client
+            .query("SELECT status, total, successful, errors FROM crawl_job")
+            .await?;
+        let jobs: Vec<serde_json::Value> = resp.take(0)?;
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["status"], "completed");
+        assert_eq!(jobs[0]["total"], 3);
+        assert_eq!(jobs[0]["errors"], 1);
+
+        // Every attempted URL recorded, failure with diagnostics
+        let mut resp = client
+            .query("SELECT url, index_status, error FROM crawl_url ORDER BY url")
+            .await?;
+        let urls: Vec<serde_json::Value> = resp.take(0)?;
+        assert_eq!(urls.len(), 3);
+        let broken = urls
+            .iter()
+            .find(|u| u["url"] == "https://example.com/broken")
+            .expect("failed URL must be recorded");
+        assert_eq!(broken["index_status"], "failed");
+        assert_eq!(broken["error"], "robots noindex");
+
+        // Discovered edge a -> b persisted
+        let mut resp = client
+            .query("SELECT in.url AS from_url, out.url AS to_url FROM discovered")
+            .await?;
+        let edges: Vec<serde_json::Value> = resp.take(0)?;
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0]["from_url"], "https://example.com/a");
+        assert_eq!(edges[0]["to_url"], "https://example.com/b");
+
+        Ok(())
     }
 }

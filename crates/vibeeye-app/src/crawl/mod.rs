@@ -74,6 +74,10 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
 
     let mut session = BrowserSession::new().map_err(|e| crate::Error::Browser(e.to_string()))?;
 
+    for output in &opts.outputs {
+        output.begin_job(&opts.url).await?;
+    }
+
     const EMIT_BATCH_SIZE: usize = 50;
     let emit_semaphore = Arc::new(Semaphore::new(2));
     let mut emit_handles: Vec<tokio::task::JoinHandle<Result<()>>> = Vec::new();
@@ -163,6 +167,24 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
     }
 
     let _ = session.close().await;
+
+    let failed = first_emit_error.is_some();
+    for output in &opts.outputs {
+        if let Err(e) = output
+            .finish_job(crate::output::JobStats {
+                total: total_crawled,
+                successful: total_successful,
+                errors: total_errors,
+                failed,
+            })
+            .await
+        {
+            tracing::error!(error = %e, "finish_job failed");
+            if first_emit_error.is_none() {
+                first_emit_error = Some(e);
+            }
+        }
+    }
 
     info!(
         total = total_crawled,
@@ -373,6 +395,7 @@ fn error_result(url: &str, depth: u32, format: &ContentFormat, err: &crate::Erro
         http_status: None,
         local_storage: None,
         meta: None,
+        links: Vec::new(),
     }
 }
 
@@ -496,6 +519,7 @@ async fn crawl_one_page(
             http_status: capture.http_status,
             local_storage: capture.local_storage,
             meta: None,
+            links: Vec::new(),
         };
     }
 
@@ -516,8 +540,18 @@ async fn crawl_one_page(
         enqueue_discovered_links(&raw_links, depth, base_url, opts, visited, queue);
     }
 
+    // Same-origin-filtered, normalized links for relation persistence.
+    let chosen: &[String] = if use_dom { &dom_links } else { &raw_links };
+    let links: Vec<String> = chosen
+        .iter()
+        .map(|l| normalize_url(l))
+        .filter(|l| !opts.same_origin || is_same_origin(l, base_url))
+        .collect();
+
     let meta = extract_structured_meta(session).await.ok();
-    extract_and_build(url, depth, capture, opts.format, meta)
+    let mut result = extract_and_build(url, depth, capture, opts.format, meta);
+    result.links = links;
+    result
 }
 
 pub(crate) fn extract_and_build(
@@ -543,6 +577,7 @@ pub(crate) fn extract_and_build(
             http_status: capture.http_status,
             local_storage: capture.local_storage,
             meta,
+            links: Vec::new(),
         },
         Err(e) => CrawlResult {
             url: capture.url,
@@ -555,6 +590,7 @@ pub(crate) fn extract_and_build(
             http_status: capture.http_status,
             local_storage: capture.local_storage,
             meta,
+            links: Vec::new(),
         },
     }
 }
@@ -867,6 +903,7 @@ mod tests {
                 http_status: None,
                 local_storage: None,
                 meta: None,
+                links: Vec::new(),
             },
             CrawlResult {
                 url: "https://example.com/page2".to_string(),
@@ -879,6 +916,7 @@ mod tests {
                 http_status: None,
                 local_storage: None,
                 meta: None,
+                links: Vec::new(),
             },
         ];
 

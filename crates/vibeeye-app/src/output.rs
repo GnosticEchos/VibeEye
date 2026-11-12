@@ -22,12 +22,36 @@ pub struct CrawlResult {
     pub http_status: Option<u16>,
     pub local_storage: Option<HashMap<String, String>>,
     pub meta: Option<serde_json::Value>,
+    /// Discovered outbound links (normalized). Internal: used for relation
+    /// persistence; skipped in serialization to keep JSONL output compact.
+    #[serde(skip, default)]
+    pub links: Vec<String>,
+}
+
+/// Summary of a finished crawl, passed to `CrawlOutput::finish_job`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JobStats {
+    pub total: usize,
+    pub successful: usize,
+    pub errors: usize,
+    /// True when the crawl itself failed (e.g. a sink error).
+    pub failed: bool,
 }
 
 /// Abstract output sink for crawl results.
 #[async_trait::async_trait]
 pub trait CrawlOutput: Send + Sync + std::fmt::Debug {
     async fn emit_results(&self, results: &[CrawlResult]) -> Result<()>;
+
+    /// Called once before the first batch. Default: no-op.
+    async fn begin_job(&self, _seed_url: &str) -> Result<()> {
+        Ok(())
+    }
+
+    /// Called once after the last batch with final counts. Default: no-op.
+    async fn finish_job(&self, _stats: JobStats) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Append URLs (one per line) to a text file.
@@ -193,6 +217,7 @@ mod tests {
             http_status: Some(200),
             local_storage: None,
             meta: None,
+            links: Vec::new(),
         }
     }
 

@@ -176,8 +176,22 @@ impl DbClient {
             query = query.bind((format!("anchor_text{i}"), link.anchor_text.clone()));
             query = query.bind((format!("discovered_at{i}"), link.discovered_at));
         }
-        let response = query.await?;
-        response.check()?;
+        let mut response = query.await?;
+        // Retry semantics: a duplicate edge (unique idx_discovered_unique) is a
+        // successful no-op — the relation already exists. Any other statement
+        // error fails the call.
+        let errors = response.take_errors();
+        let real_errors: Vec<String> = errors
+            .values()
+            .map(|e| e.to_string())
+            .filter(|m| !m.contains("idx_discovered_unique"))
+            .collect();
+        if !real_errors.is_empty() {
+            return Err(anyhow::anyhow!(
+                "insert_discovered failed: {}",
+                real_errors.join("; ")
+            ));
+        }
         Ok(())
     }
 
@@ -195,7 +209,7 @@ impl DbClient {
             self.query(
                 "SELECT url, title, content,
                  search::score(0) AS score
-                 FROM page WHERE group = $group AND content @@ $query
+                 FROM page WHERE `group` = $group AND content @@ $query
                  ORDER BY score DESC LIMIT $limit",
             )
             .bind(("group", g.to_string()))
@@ -261,10 +275,129 @@ impl DbClient {
         Ok(groups)
     }
 
+    /// Resolve URLs to existing page record IDs within a group.
+    pub async fn resolve_page_ids(
+        &self,
+        group: &str,
+        urls: &[String],
+    ) -> Result<std::collections::HashMap<String, surrealdb::types::RecordId>> {
+        let mut map = std::collections::HashMap::new();
+        if urls.is_empty() {
+            return Ok(map);
+        }
+        let mut resp = self
+            .query("SELECT url, id FROM page WHERE `group` = $group AND url IN $urls")
+            .bind(("group", group.to_string()))
+            .bind(("urls", urls.to_vec()))
+            .await?;
+        let raw: Vec<serde_json::Value> = resp.take(0)?;
+        for v in raw {
+            if let (Some(url), Some(id_str)) = (
+                v.get("url").and_then(|u| u.as_str()),
+                v.get("id").and_then(|i| i.as_str()),
+            ) && let Ok(id) = surrealdb::types::RecordId::parse_simple(id_str)
+            {
+                map.insert(url.to_string(), id);
+            }
+        }
+        Ok(map)
+    }
+
+    /// Record attempted URLs (success and failure) in `crawl_url`.
+    /// Every attempted URL gets a durable record with diagnostics.
+    pub async fn upsert_crawl_urls(
+        &self,
+        group: &str,
+        job: Option<&surrealdb::types::RecordId>,
+        results: &[crate::output::CrawlResult],
+        page_ids: &std::collections::HashMap<String, surrealdb::types::RecordId>,
+    ) -> Result<()> {
+        if results.is_empty() {
+            return Ok(());
+        }
+        let mut statements = Vec::with_capacity(results.len());
+        for (i, _) in results.iter().enumerate() {
+            statements.push(format!(
+                "UPSERT crawl_url SET `group` = $group{i}, url = $url{i}, \
+                 depth = $depth{i}, http_status = $status{i}, error = $error{i}, \
+                 backend = $backend{i}, index_status = $index_status{i}, \
+                 page = $page{i}, job = $job{i}, last_seen = time::now() \
+                 WHERE `group` = $group{i} AND url = $url{i}"
+            ));
+        }
+        let sql = statements.join(";");
+        let mut query = self.query(&sql);
+        for (i, r) in results.iter().enumerate() {
+            let failed = r.error.is_some();
+            query = query
+                .bind((format!("group{i}"), group.to_string()))
+                .bind((format!("url{i}"), r.url.clone()))
+                .bind((format!("depth{i}"), r.depth as i64))
+                .bind((format!("status{i}"), r.http_status.map(|s| s as i64)))
+                .bind((format!("error{i}"), r.error.clone()))
+                .bind((format!("backend{i}"), Some("servo".to_string())))
+                .bind((
+                    format!("index_status{i}"),
+                    if failed { "failed" } else { "indexed" }.to_string(),
+                ))
+                .bind((format!("page{i}"), page_ids.get(&r.url).cloned()))
+                .bind((format!("job{i}"), job.cloned()));
+        }
+        let response = query.await?;
+        response.check()?;
+        Ok(())
+    }
+
+    /// Create a crawl_job record (status running) and return its ID.
+    pub async fn begin_crawl_job(
+        &self,
+        group: &str,
+        seed_url: &str,
+    ) -> Result<surrealdb::types::RecordId> {
+        let mut resp = self
+            .query(
+                "CREATE crawl_job SET `group` = $group, seed_url = $seed_url, \
+                 status = 'running'",
+            )
+            .bind(("group", group.to_string()))
+            .bind(("seed_url", seed_url.to_string()))
+            .await?;
+        let raw: Vec<serde_json::Value> = resp.take(0)?;
+        raw.into_iter()
+            .next()
+            .and_then(|v| v["id"].as_str().map(|s| s.to_string()))
+            .and_then(|s| surrealdb::types::RecordId::parse_simple(&s).ok())
+            .ok_or_else(|| anyhow::anyhow!("crawl_job id missing after create"))
+    }
+
+    /// Mark a crawl_job finished with final counts.
+    pub async fn finish_crawl_job(
+        &self,
+        job: &surrealdb::types::RecordId,
+        stats: crate::output::JobStats,
+    ) -> Result<()> {
+        let response = self
+            .query(
+                "UPDATE $job SET status = $status, finished_at = time::now(), \
+                 total = $total, successful = $successful, errors = $errors",
+            )
+            .bind(("job", job.clone()))
+            .bind((
+                "status",
+                if stats.failed { "failed" } else { "completed" }.to_string(),
+            ))
+            .bind(("total", stats.total as i64))
+            .bind(("successful", stats.successful as i64))
+            .bind(("errors", stats.errors as i64))
+            .await?;
+        response.check()?;
+        Ok(())
+    }
+
     /// Return stats (page count, link count, chunk count) for a group.
     pub async fn group_stats(&self, group: &str) -> Result<crate::db::models::DbStats> {
         let mut resp = self
-            .query("SELECT count() FROM page WHERE group = $group GROUP ALL")
+            .query("SELECT count() FROM page WHERE `group` = $group GROUP ALL")
             .bind(("group", group.to_string()))
             .await?;
         let raw: Vec<serde_json::Value> = resp.take(0)?;
@@ -275,7 +408,7 @@ impl DbClient {
             .unwrap_or(0);
 
         let mut resp = self
-            .query("SELECT count() FROM discovered WHERE group = $group GROUP ALL")
+            .query("SELECT count() FROM discovered WHERE `group` = $group GROUP ALL")
             .bind(("group", group.to_string()))
             .await?;
         let raw: Vec<serde_json::Value> = resp.take(0)?;
@@ -286,7 +419,7 @@ impl DbClient {
             .unwrap_or(0);
 
         let mut resp = self
-            .query("SELECT count() FROM chunk WHERE group = $group GROUP ALL")
+            .query("SELECT count() FROM chunk WHERE `group` = $group GROUP ALL")
             .bind(("group", group.to_string()))
             .await?;
         let raw: Vec<serde_json::Value> = resp.take(0)?;
@@ -521,7 +654,7 @@ impl DbClient {
     ) -> Result<Vec<serde_json::Value>> {
         let sql = if group.is_some() {
             "SELECT id, url, search::score(0) AS score
-             FROM page WHERE group = $group AND content @@ $query
+             FROM page WHERE `group` = $group AND content @@ $query
              ORDER BY score DESC LIMIT $limit"
                 .to_string()
         } else {
@@ -583,7 +716,7 @@ impl DbClient {
     ) -> Result<Vec<serde_json::Value>> {
         let sql = if group.is_some() {
             "SELECT chunk_index, chunk_text FROM chunk
-             WHERE page.url = $url AND group = $group
+             WHERE page.url = $url AND `group` = $group
                AND chunk_index >= $min_idx AND chunk_index <= $max_idx
              ORDER BY chunk_index"
                 .to_string()
@@ -659,7 +792,7 @@ impl DbClient {
 
         let mut conditions = Vec::new();
         if group.is_some() {
-            conditions.push("group = $group");
+            conditions.push("`group` = $group");
         }
         if page_urls.is_some() {
             conditions.push("page.url IN $urls");
@@ -774,12 +907,24 @@ mod tests {
         // Insert a discovered link between them
         let link = LinkRecord {
             group: "blog".to_string(),
-            from_page: id1,
-            to_page: id2,
+            from_page: id1.clone(),
+            to_page: id2.clone(),
             anchor_text: Some("read more".to_string()),
             discovered_at: Utc::now(),
         };
         db.insert_discovered(&[link]).await?;
+
+        // Relation retry: duplicate edge is a successful no-op, not an error.
+        let retry = LinkRecord {
+            group: "blog".to_string(),
+            from_page: id1.clone(),
+            to_page: id2.clone(),
+            anchor_text: Some("read more".to_string()),
+            discovered_at: Utc::now(),
+        };
+        db.insert_discovered(&[retry]).await?;
+        let stats = db.group_stats("blog").await?;
+        assert_eq!(stats.link_count, 1, "duplicate edge must not be created");
 
         // Cross-group page
         let page3 = PageRecord {
@@ -968,6 +1113,22 @@ mod tests {
             2,
             "failed replacement must not destroy previous chunks"
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[tokio::test]
+    async fn test_ensure_embeddings_index_sets_metadata_and_is_idempotent() -> Result<()> {
+        let db = DbClient::connect_mem().await?;
+        db.use_ns_db("test", &crate::db::unique_test_db()).await?;
+        db.bootstrap().await?;
+
+        db.ensure_embeddings_index(4).await?;
+        let dim = crate::db::schema::get_metadata(&db, "hnsw_dimension").await?;
+        assert_eq!(dim.as_deref(), Some("4"));
+
+        // Second call with same dimension is a no-op.
+        db.ensure_embeddings_index(4).await?;
         Ok(())
     }
 }

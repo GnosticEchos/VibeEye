@@ -54,6 +54,7 @@ pub async fn ensure_hnsw_index(db: &Surreal<Any>, dimension: usize) -> Result<()
         let response = db.query(&sql).await?;
         response.check()?;
         set_metadata(db, "hnsw_dimension", &dimension.to_string()).await?;
+        wait_for_index_ready(db).await?;
         tracing::info!(dimension = dimension, "created HNSW index");
         return Ok(());
     }
@@ -81,5 +82,32 @@ pub async fn ensure_hnsw_index(db: &Surreal<Any>, dimension: usize) -> Result<()
     response.check()?;
 
     set_metadata(db, "hnsw_dimension", &dimension.to_string()).await?;
+    wait_for_index_ready(db).await?;
     Ok(())
+}
+
+/// Bounded wait for the HNSW index to finish building, so ingestion and
+/// benchmarks never mistake a building index for a ready one.
+async fn wait_for_index_ready(db: &Surreal<Any>) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    loop {
+        let mut response = db
+            .query("INFO FOR INDEX hnsw_chunk_embedding ON chunk")
+            .await?;
+        let info: Option<serde_json::Value> = response.take(0)?;
+        let status = info
+            .as_ref()
+            .and_then(|v| v.get("building"))
+            .and_then(|b| b.get("status"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("ready");
+        if status == "ready" {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("HNSW index still building after 300s (status: {status})");
+        }
+        tracing::debug!(status, "waiting for HNSW index build");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
 }
