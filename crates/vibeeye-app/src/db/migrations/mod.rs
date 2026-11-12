@@ -96,6 +96,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_bootstrap_recovers_legacy_unversioned_db() -> Result<()> {
+        // Legacy databases have the schema but no schema_version metadata
+        // (the pre-fix UPSERT never recorded it). Bootstrap must not fail
+        // re-applying existing tables; it should stamp the current version.
+        let db = surrealdb::engine::any::connect("mem://").await?;
+        db.use_ns("test")
+            .use_db(crate::db::unique_test_db())
+            .await?;
+
+        for (name, sql) in MIGRATIONS.iter().take(5) {
+            let response = db.query(*sql).await?;
+            response
+                .check()
+                .map_err(|e| anyhow::anyhow!("legacy setup {name} failed: {e}"))?;
+        }
+        assert_eq!(get_version(&db).await?, "", "legacy DB has no version");
+
+        run_all(&db).await?;
+        assert_eq!(get_version(&db).await?, "007_crawl_observability");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_006_dedupes_chunks_and_enforces_uniqueness() -> Result<()> {
         let db = surrealdb::engine::any::connect("mem://").await?;
         db.use_ns("test")
