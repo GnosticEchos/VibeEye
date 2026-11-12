@@ -1,9 +1,17 @@
-//! Export crawl data to SurQL data-only format.
+//! Export crawl data to SurQL data-only format (vibeeye-export v1).
+//!
+//! Full-fidelity: page metadata, relation endpoints, and chunk vectors are
+//! preserved. Output is deterministic (ordered, offset-paginated) so backups
+//! diff cleanly. Importing a file into a group other than the exported one is
+//! rejected by `import_surql`.
 
 use anyhow::Result;
 use std::io::Write;
 
 use super::DbClient;
+
+const EXPORT_VERSION: &str = "vibeeye-export v1";
+const PAGE_SIZE: usize = 1000;
 
 /// Exports a group's data as `CREATE` statements (no schema).
 pub async fn export_group(
@@ -11,92 +19,160 @@ pub async fn export_group(
     group: &str,
     writer: &mut (dyn Write + Send),
 ) -> Result<()> {
-    writeln!(writer, "-- Export for group: {group}")?;
+    writeln!(writer, "-- {EXPORT_VERSION}")?;
+    writeln!(writer, "-- group: {group}")?;
     export_pages(db, group, writer).await?;
     export_links(db, group, writer).await?;
     export_chunks(db, group, writer).await?;
     Ok(())
 }
 
+/// Parse the exported group from the `-- group: X` header line.
+pub fn exported_group(content: &str) -> Option<&str> {
+    content
+        .lines()
+        .find_map(|l| l.strip_prefix("-- group: ").map(str::trim))
+}
+
 async fn export_pages(db: &DbClient, group: &str, writer: &mut (dyn Write + Send)) -> Result<()> {
-    let pages: Vec<serde_json::Value> = db
-        .query("SELECT * FROM page WHERE group = $group")
-        .bind(("group", group.to_string()))
-        .await?
-        .take(0)?;
+    let mut offset = 0usize;
+    let mut total = 0usize;
+    loop {
+        let pages: Vec<serde_json::Value> = db
+            .query(
+                "SELECT url, title, content, depth, format, crawled_at, meta \
+                 FROM page WHERE `group` = $group ORDER BY id LIMIT $limit START $offset",
+            )
+            .bind(("group", group.to_string()))
+            .bind(("limit", PAGE_SIZE as i64))
+            .bind(("offset", offset as i64))
+            .await?
+            .take(0)?;
+        if pages.is_empty() {
+            break;
+        }
+        offset += pages.len();
+        total += pages.len();
 
-    writeln!(writer, "-- Pages: {}", pages.len())?;
-    for page in pages {
-        let content = escape_string(page["content"].as_str().unwrap_or(""));
-        let title = escape_string(page["title"].as_str().unwrap_or(""));
-        let url = escape_string(page["url"].as_str().unwrap_or(""));
-        let depth = page["depth"].as_i64().unwrap_or(0);
-        let format = page["format"].as_str().unwrap_or("markdown");
-        let crawled_at = page["crawled_at"].as_str().unwrap_or("");
+        for page in &pages {
+            let content = escape_string(page["content"].as_str().unwrap_or(""));
+            let title = escape_string(page["title"].as_str().unwrap_or(""));
+            let url = escape_string(page["url"].as_str().unwrap_or(""));
+            let depth = page["depth"].as_i64().unwrap_or(0);
+            let format = page["format"].as_str().unwrap_or("markdown");
+            let crawled_at = page["crawled_at"].as_str().unwrap_or("");
+            let meta = match &page["meta"] {
+                serde_json::Value::Null => "NONE".to_string(),
+                v => serde_json::to_string(v).unwrap_or_else(|_| "NONE".to_string()),
+            };
 
-        writeln!(
-            writer,
-            "CREATE page SET `group` = '{group}', url = '{url}', title = '{title}', \
-             content = '{content}', depth = {depth}, format = '{format}', \
-             crawled_at = d'{crawled_at}'",
-        )?;
+            writeln!(
+                writer,
+                "CREATE page SET `group` = '{group}', url = '{url}', title = '{title}', \
+                 content = '{content}', depth = {depth}, format = '{format}', \
+                 crawled_at = d'{crawled_at}', meta = {meta};",
+            )?;
+        }
     }
+    writeln!(writer, "-- Pages: {total}")?;
     Ok(())
 }
 
 async fn export_links(db: &DbClient, group: &str, writer: &mut (dyn Write + Send)) -> Result<()> {
-    let links: Vec<serde_json::Value> = db
-        .query("SELECT * FROM discovered WHERE group = $group")
-        .bind(("group", group.to_string()))
-        .await?
-        .take(0)?;
+    let mut offset = 0usize;
+    let mut total = 0usize;
+    loop {
+        let links: Vec<serde_json::Value> = db
+            .query(
+                "SELECT in.url AS from_url, out.url AS to_url, anchor_text, discovered_at \
+                 FROM discovered WHERE `group` = $group ORDER BY id LIMIT $limit START $offset",
+            )
+            .bind(("group", group.to_string()))
+            .bind(("limit", PAGE_SIZE as i64))
+            .bind(("offset", offset as i64))
+            .await?
+            .take(0)?;
+        if links.is_empty() {
+            break;
+        }
+        offset += links.len();
+        total += links.len();
 
-    writeln!(writer, "-- Discovered links: {}", links.len())?;
-    for link in links {
-        let from_url = escape_string(link["in"]["url"].as_str().unwrap_or(""));
-        let to_url = escape_string(link["out"]["url"].as_str().unwrap_or(""));
-        let anchor = escape_string(link["anchor_text"].as_str().unwrap_or(""));
-        let discovered_at = link["discovered_at"].as_str().unwrap_or("");
+        for link in &links {
+            let from_url = escape_string(link["from_url"].as_str().unwrap_or(""));
+            let to_url = escape_string(link["to_url"].as_str().unwrap_or(""));
+            let anchor = match &link["anchor_text"] {
+                serde_json::Value::Null => "NONE".to_string(),
+                v => format!("'{}'", escape_string(v.as_str().unwrap_or(""))),
+            };
+            let discovered_at = link["discovered_at"].as_str().unwrap_or("");
 
-        writeln!(
-            writer,
-            "RELATE (SELECT id FROM page WHERE url = '{from_url}') ->discovered-> \
-             (SELECT id FROM page WHERE url = '{to_url}') \
-             SET `group` = '{group}', anchor_text = '{anchor}', discovered_at = d'{discovered_at}'",
-        )?;
+            writeln!(
+                writer,
+                "LET $from = array::first(SELECT VALUE id FROM page WHERE url = '{from_url}' AND `group` = '{group}');",
+            )?;
+            writeln!(
+                writer,
+                "LET $to = array::first(SELECT VALUE id FROM page WHERE url = '{to_url}' AND `group` = '{group}');",
+            )?;
+            writeln!(
+                writer,
+                "RELATE $from->discovered->$to SET `group` = '{group}', anchor_text = {anchor}, \
+                 discovered_at = d'{discovered_at}';",
+            )?;
+        }
     }
+    writeln!(writer, "-- Discovered links: {total}")?;
     Ok(())
 }
 
 async fn export_chunks(db: &DbClient, group: &str, writer: &mut (dyn Write + Send)) -> Result<()> {
-    let chunks: Vec<serde_json::Value> = db
-        .query("SELECT group, page_url, chunk_index, chunk_text, heading_path, model, dimensions, created_at FROM chunk WHERE group = $group")
-        .bind(("group", group.to_string()))
-        .await?
-        .take(0)?;
+    let mut offset = 0usize;
+    let mut total = 0usize;
+    loop {
+        let chunks: Vec<serde_json::Value> = db
+            .query(
+                "SELECT page.url AS page_url, chunk_index, chunk_text, heading_path, \
+                 embedding, model, dimensions, created_at \
+                 FROM chunk WHERE `group` = $group ORDER BY id LIMIT $limit START $offset",
+            )
+            .bind(("group", group.to_string()))
+            .bind(("limit", PAGE_SIZE as i64))
+            .bind(("offset", offset as i64))
+            .await?
+            .take(0)?;
+        if chunks.is_empty() {
+            break;
+        }
+        offset += chunks.len();
+        total += chunks.len();
 
-    writeln!(writer, "-- Chunks: {}", chunks.len())?;
-    for chunk in chunks {
-        let page_url = escape_string(chunk["page_url"].as_str().unwrap_or(""));
-        let chunk_index = chunk["chunk_index"].as_i64().unwrap_or(0);
-        let chunk_text = escape_string(chunk["chunk_text"].as_str().unwrap_or(""));
-        let heading_path = serde_json::to_string(&chunk["heading_path"]).unwrap_or_default();
-        let model = escape_string(chunk["model"].as_str().unwrap_or(""));
-        let dimensions = chunk["dimensions"].as_i64().unwrap_or(0);
-        let created_at = chunk["created_at"].as_str().unwrap_or("");
+        for chunk in &chunks {
+            let page_url = escape_string(chunk["page_url"].as_str().unwrap_or(""));
+            let chunk_index = chunk["chunk_index"].as_i64().unwrap_or(0);
+            let chunk_text = escape_string(chunk["chunk_text"].as_str().unwrap_or(""));
+            let heading_path = serde_json::to_string(&chunk["heading_path"]).unwrap_or_default();
+            let embedding = serde_json::to_string(&chunk["embedding"]).unwrap_or_default();
+            let model = escape_string(chunk["model"].as_str().unwrap_or(""));
+            let dimensions = chunk["dimensions"].as_i64().unwrap_or(0);
+            let created_at = chunk["created_at"].as_str().unwrap_or("");
 
-        writeln!(
-            writer,
-            "CREATE chunk SET `group` = '{group}', page_url = '{page_url}', chunk_index = {chunk_index}, \
-             chunk_text = '{chunk_text}', heading_path = {heading_path}, model = '{model}', \
-             dimensions = {dimensions}, created_at = d'{created_at}'",
-        )?;
+            writeln!(
+                writer,
+                "CREATE chunk SET `group` = '{group}', \
+                 page = array::first(SELECT VALUE id FROM page WHERE url = '{page_url}' AND `group` = '{group}'), \
+                 chunk_index = {chunk_index}, chunk_text = '{chunk_text}', \
+                 heading_path = {heading_path}, embedding = {embedding}, model = '{model}', \
+                 dimensions = {dimensions}, created_at = d'{created_at}';",
+            )?;
+        }
     }
+    writeln!(writer, "-- Chunks: {total}")?;
     Ok(())
 }
 
 fn escape_string(s: &str) -> String {
-    s.replace('\\', "\\\\").replace("'", "\\'")
+    s.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
 #[cfg(test)]
@@ -125,5 +201,119 @@ mod tests {
     #[test]
     fn test_escape_string_no_special_chars() {
         assert_eq!(escape_string("hello world"), "hello world");
+    }
+
+    #[cfg(feature = "embeddings")]
+    #[tokio::test]
+    async fn test_export_import_round_trip() -> anyhow::Result<()> {
+        use super::export_group;
+        use crate::db::DbClient;
+        use crate::db::import::{ImportSource, import};
+        use crate::db::models::{ChunkRecord, LinkRecord, PageRecord};
+        use chrono::Utc;
+
+        // Source database with pages, an edge, and vectorized chunks.
+        let src = DbClient::connect_mem().await?;
+        src.use_ns_db("test", &crate::db::unique_test_db()).await?;
+        src.bootstrap().await?;
+
+        let page = |url: &str, title: &str, content: &str| PageRecord {
+            id: None,
+            group: "g".to_string(),
+            url: url.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            depth: 0,
+            format: "markdown".to_string(),
+            crawled_at: Utc::now(),
+            meta: Some(serde_json::json!({"json_ld": {"type": "Article"}})),
+        };
+        let id_a = src
+            .insert_page(&page("https://x/a", "Alpha", "hello surreal world"))
+            .await?;
+        let id_b = src
+            .insert_page(&page("https://x/b", "Beta", "graph databases rock"))
+            .await?;
+        src.insert_discovered(&[LinkRecord {
+            group: "g".to_string(),
+            from_page: id_a.clone(),
+            to_page: id_b.clone(),
+            anchor_text: Some("next".to_string()),
+            discovered_at: Utc::now(),
+        }])
+        .await?;
+
+        let chunk =
+            |page: &surrealdb::types::RecordId, idx: i32, text: &str, emb: Vec<f32>| ChunkRecord {
+                group: "g".to_string(),
+                page: page.clone(),
+                chunk_index: idx,
+                chunk_text: text.to_string(),
+                heading_path: vec!["H1".to_string()],
+                embedding: emb,
+                model: "m".to_string(),
+                dimensions: 3,
+                created_at: Utc::now(),
+            };
+        src.insert_chunks(&[
+            chunk(&id_a, 0, "hello surreal", vec![1.0, 0.0, 0.0]),
+            chunk(&id_a, 1, "world", vec![0.9, 0.1, 0.0]),
+            chunk(&id_b, 0, "graph databases", vec![0.0, 1.0, 0.0]),
+        ])
+        .await?;
+
+        let mut buf: Vec<u8> = Vec::new();
+        export_group(&src, "g", &mut buf).await?;
+        let exported = String::from_utf8(buf)?;
+        assert!(exported.contains("-- vibeeye-export v1"));
+        assert!(exported.contains("https://x/a"));
+
+        // Import into a fresh database.
+        let dst = DbClient::connect_mem().await?;
+        dst.use_ns_db("test", &crate::db::unique_test_db()).await?;
+        dst.bootstrap().await?;
+
+        let mut file = tempfile::NamedTempFile::with_suffix(".surql")?;
+        std::io::Write::write_all(&mut file, exported.as_bytes())?;
+        import(&dst, "g", ImportSource::SurqlFile(file.path())).await?;
+
+        let stats = dst.group_stats("g").await?;
+        assert_eq!(stats.page_count, 2, "pages round-trip");
+        assert_eq!(stats.link_count, 1, "edges round-trip");
+        assert_eq!(stats.chunk_count, 3, "chunks round-trip");
+
+        // Metadata survived.
+        let mut resp = dst
+            .query("SELECT meta FROM page WHERE url = 'https://x/a'")
+            .await?;
+        let rows: Vec<serde_json::Value> = resp.take(0)?;
+        assert_eq!(rows[0]["meta"]["json_ld"]["type"], "Article");
+
+        // Edge endpoints survived.
+        let mut resp = dst
+            .query("SELECT in.url AS f, out.url AS t FROM discovered")
+            .await?;
+        let edges: Vec<serde_json::Value> = resp.take(0)?;
+        assert_eq!(edges[0]["f"], "https://x/a");
+        assert_eq!(edges[0]["t"], "https://x/b");
+
+        // Search works on imported data: BM25, KNN, hybrid.
+        let bm25 = dst.bm25_search(Some("g"), "surreal", 10).await?;
+        assert!(!bm25.is_empty(), "BM25 works on imported pages");
+
+        dst.ensure_embeddings_index(3).await?;
+        let knn = dst.knn_search(Some("g"), &[1.0, 0.0, 0.0], 2).await?;
+        assert_eq!(knn.len(), 2, "KNN works on imported vectors");
+
+        let hybrid = dst
+            .hybrid_search(Some("g"), "surreal", &[1.0, 0.0, 0.0], 10, 2)
+            .await?;
+        assert!(!hybrid.is_empty(), "hybrid works on imported data");
+
+        // Group mismatch is rejected, not silently diverted.
+        let err = import(&dst, "other", ImportSource::SurqlFile(file.path())).await;
+        assert!(err.is_err(), "importing under wrong group must fail");
+
+        Ok(())
     }
 }

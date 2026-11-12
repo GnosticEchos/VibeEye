@@ -24,9 +24,18 @@ pub async fn import(db: &DbClient, group: &str, source: ImportSource<'_>) -> Res
     }
 }
 
-async fn import_surql(_db: &DbClient, _group: &str, _path: &Path) -> Result<()> {
-    let content = tokio::fs::read_to_string(_path).await?;
-    let response = _db.query(&content).await?;
+async fn import_surql(db: &DbClient, group: &str, path: &Path) -> Result<()> {
+    let content = tokio::fs::read_to_string(path).await?;
+    // vibeeye-export files pin their group in the header; refuse to import
+    // them under a different group rather than silently diverging.
+    if let Some(exported) = super::export::exported_group(&content)
+        && exported != group
+    {
+        return Err(anyhow::anyhow!(
+            "export belongs to group '{exported}', but --group '{group}' was requested"
+        ));
+    }
+    let response = db.query(&content).await?;
     // Validate every statement in the response; statement-level errors
     // (e.g. parse failures) are returned here, unlike the top-level Future.
     response.check()?;

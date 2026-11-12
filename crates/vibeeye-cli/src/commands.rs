@@ -726,7 +726,8 @@ mod tests {
             let mut buf = Vec::new();
             vibeeye_app::db::export::export_group(&client, "test", &mut buf).await?;
             let output = String::from_utf8(buf).unwrap();
-            assert!(output.contains("Export for group: test"));
+            assert!(output.contains("-- vibeeye-export v1"));
+            assert!(output.contains("-- group: test"));
             Ok(())
         }
     }
