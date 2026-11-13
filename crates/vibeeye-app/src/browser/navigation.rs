@@ -68,12 +68,30 @@ pub fn eval_js_with_timeout(
 }
 
 /// Extract raw HTML via JavaScript `document.documentElement.outerHTML`.
+///
+/// The eval timeout scales with DOM size: serializing a ~50 MB DOM does not
+/// fit in a fixed 5 s window (observed on web-scraping.dev/huge-page).
 pub fn extract_html(servo: &Servo, webview: &WebView) -> Result<String> {
+    // Cheap size probe first; scales the serialization timeout. Node count,
+    // not outerHTML.length — the latter itself serializes the whole DOM.
+    let size: usize = eval_js_with_timeout(
+        servo,
+        webview,
+        "document.getElementsByTagName('*').length",
+        Duration::from_secs(5),
+        "extract_html_size_probe",
+    )
+    .ok()
+    .and_then(|s| s.trim().parse().ok())
+    .unwrap_or(0);
+    // 5s base + ~1s per 10k nodes, capped at 120s.
+    let timeout = Duration::from_secs(5 + (size / 10_000) as u64).min(Duration::from_secs(120));
+
     let js_result = eval_js_with_timeout(
         servo,
         webview,
         "document.documentElement.outerHTML",
-        Duration::from_secs(5),
+        timeout,
         "extract_html",
     )?;
     trace!(html_len = js_result.len(), "extracted html");

@@ -35,8 +35,9 @@ pub(crate) struct UrlMetadata {
     pub last_modified: Option<String>,
 }
 
-/// Bodies larger than this are not retained by the probe.
-const MAX_PROBE_BODY: u64 = 8 * 1024 * 1024;
+/// Bodies larger than this are not retained by the probe. Sized to cover
+/// pathological pages (web-scraping.dev/huge-page is ~50 MB).
+const MAX_PROBE_BODY: u64 = 64 * 1024 * 1024;
 
 /// Lightweight HTTP GET that follows redirects and reports the final URL,
 /// real HTTP status, and static HTML body. Compensates for Servo headless
@@ -163,18 +164,32 @@ pub async fn capture_page(
         return Err(Error::Navigation(format!("HTTP {status}")));
     }
 
-    let mut html = session
-        .get_html()
-        .await
-        .map_err(|e| Error::Browser(e.to_string()))?;
+    let static_html = metadata.and_then(|m| m.static_html);
 
-    if html.to_lowercase().contains("<script") {
+    let mut html = match session.get_html().await {
+        Ok(h) => h,
+        Err(e) => {
+            // Extraction stall fallback (6.9): pathological DOMs can saturate
+            // SpiderMonkey so eval callbacks never fire. Use the probe's
+            // static body rather than losing the page.
+            match static_html.clone() {
+                Some(s) => {
+                    tracing::info!(%url, error = %e, "rendered extraction stalled; using static HTML fallback");
+                    s
+                }
+                None => return Err(Error::Browser(e.to_string())),
+            }
+        }
+    };
+
+    let has_static = static_html.is_some();
+    if !has_static && html.to_lowercase().contains("<script") {
         html = settle_and_recapture(session, opts.settle_ms).await?;
     }
 
     // Static fallback (6.1): Servo sometimes renders an empty root for SPAs
     // (0 anchors where static HTML has many). Trust the probe body instead.
-    if let Some(static_html) = metadata.and_then(|m| m.static_html)
+    if let Some(static_html) = static_html
         && rendered_looks_empty(&html, &static_html)
     {
         tracing::info!(%url, "rendered DOM empty; using static HTML fallback");
