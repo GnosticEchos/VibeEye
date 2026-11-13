@@ -10,7 +10,7 @@ use crate::crawl::validator::PageValidator;
 use crate::crawl::{CrawlOptions, CrawlResult, emit_results, format_name};
 use crate::tools::common::PageCapture;
 use spider::website::Website;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// Crawl with Spider (HTTP-first, no rendering). Streaming: pages are
 /// validated/extracted/emitted as Spider yields them.
@@ -49,6 +49,10 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
     let mut total = 0usize;
     let mut successful = 0usize;
     let mut errors = 0usize;
+    let mut rerendered = 0usize;
+    let mut render_fallback_failed = 0usize;
+    // Lazily created Servo session for JS-suspect pages (auto-split).
+    let mut servo_session: Option<crate::browser::BrowserSession> = None;
 
     loop {
         let page = match rx.recv().await {
@@ -72,6 +76,48 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             http_status: Some(status),
             local_storage: None,
         };
+
+        // Auto-split: JS-suspect pages (scripts present, link-poor static
+        // DOM) are re-rendered through Servo. Render failure falls back to
+        // the static capture rather than losing the page.
+        let capture = if needs_render(&capture.html) {
+            if servo_session.is_none() {
+                match crate::browser::BrowserSession::queued().await {
+                    Ok(s) => servo_session = Some(s),
+                    Err(e) => warn!(error = %e, "servo unavailable for auto-split"),
+                }
+            }
+            match &mut servo_session {
+                Some(session) => {
+                    match crate::tools::common::capture_page(
+                        session,
+                        &url,
+                        crate::tools::common::CaptureOptions {
+                            settle_ms: opts.settle_ms,
+                            capture_local_storage: true,
+                            load_timeout: Some(std::time::Duration::from_secs(opts.timeout_secs)),
+                        },
+                    )
+                    .await
+                    {
+                        Ok(rendered) => {
+                            rerendered += 1;
+                            debug!(%url, "auto-split: re-rendered via servo");
+                            rendered
+                        }
+                        Err(e) => {
+                            render_fallback_failed += 1;
+                            warn!(%url, error = %e, "auto-split render failed; keeping static capture");
+                            capture
+                        }
+                    }
+                }
+                None => capture,
+            }
+        } else {
+            capture
+        };
+
         let capture = PageCapture {
             title: crate::extraction::extract_title(&capture.html),
             ..capture
@@ -137,9 +183,39 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         }
     }
 
-    info!(total, successful, errors, "spider crawl complete");
+    info!(
+        total,
+        successful, errors, rerendered, render_fallback_failed, "spider crawl complete"
+    );
     if failed {
         return Err(crate::Error::InvalidInput("finish_job failed".into()));
     }
     Ok(())
+}
+
+/// True when a page looks JS-dependent: script-bearing but link-poor static
+/// DOM — the empty-root signature where rendering adds real content.
+fn needs_render(html: &str) -> bool {
+    html.to_lowercase().contains("<script") && html.matches("<a ").count() < 5
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_render;
+
+    #[test]
+    fn test_needs_render() {
+        // Empty SPA root: scripts, no links → render.
+        assert!(needs_render(
+            r#"<html><head><script src="/app.js"></script></head><body><div id="root"></div></body></html>"#
+        ));
+        // Static doc with analytics script + many links → no render.
+        let static_doc = format!(
+            "<html><head><script>analytics()</script></head><body>{}</body></html>",
+            "<a href='/x'>l</a>".repeat(10)
+        );
+        assert!(!needs_render(&static_doc));
+        // No scripts at all → no render.
+        assert!(!needs_render("<html><body>text</body></html>"));
+    }
 }
