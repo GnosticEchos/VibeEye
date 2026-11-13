@@ -674,7 +674,9 @@ impl DbClient {
         bm25_limit: usize,
         knn_limit: usize,
     ) -> Result<Vec<crate::db::models::HybridResult>> {
+        let _span = tracing::info_span!("hybrid_cascade", group, bm25_limit, knn_limit).entered();
         let hits = self.bm25_candidates(group, text_query, bm25_limit).await?;
+        tracing::debug!(candidates = hits.len(), "bm25 candidates");
 
         if hits.is_empty() {
             return Ok(Vec::new());
@@ -711,9 +713,12 @@ impl DbClient {
         limit: usize,
     ) -> Result<Vec<crate::db::models::HybridResult>> {
         const RRF_K: f64 = 60.0;
+        let _span =
+            tracing::info_span!("hybrid_rrf", group, bm25_limit, knn_limit, limit).entered();
 
         // Independent path 1: BM25 page ranking.
         let bm25_hits = self.bm25_candidates(group, text_query, bm25_limit).await?;
+        tracing::debug!(bm25_candidates = bm25_hits.len(), "bm25 path done");
         let bm25_scores: std::collections::HashMap<String, f64> =
             bm25_hits.iter().map(|h| (h.url.clone(), h.score)).collect();
 
@@ -741,6 +746,7 @@ impl DbClient {
                 }
             }
         }
+        tracing::debug!(vector_pages = best_per_page.len(), "vector path done");
         let mut vec_ranked: Vec<(&String, f64)> = best_per_page
             .iter()
             .map(|(pid, (d, _))| (pid, *d))
@@ -797,6 +803,7 @@ impl DbClient {
                 expanded_text: String::new(),
             });
         }
+        tracing::debug!(fused = results.len(), "rrf fusion done");
         self.apply_expansions(group, results, &expand_keys).await
     }
 
