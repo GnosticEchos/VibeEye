@@ -18,6 +18,8 @@ use vibeeye_core::ContentFormat;
 mod links;
 pub mod robots;
 pub mod sitemap;
+#[cfg(feature = "spider-crawl")]
+pub mod spider_driver;
 pub mod validator;
 
 pub use crate::output;
@@ -559,7 +561,7 @@ pub(crate) fn extract_and_build(
     }
 }
 
-fn format_name(fmt: &ContentFormat) -> String {
+pub(crate) fn format_name(fmt: &ContentFormat) -> String {
     match fmt {
         ContentFormat::Markdown => "markdown".to_string(),
         ContentFormat::Html => "html".to_string(),
@@ -609,7 +611,7 @@ async fn extract_structured_meta(session: &BrowserSession) -> Result<serde_json:
     }))
 }
 
-async fn emit_results(results: &[CrawlResult], opts: &CrawlOptions) -> Result<()> {
+pub(crate) async fn emit_results(results: &[CrawlResult], opts: &CrawlOptions) -> Result<()> {
     for output in &opts.outputs {
         output.emit_results(results).await?;
     }

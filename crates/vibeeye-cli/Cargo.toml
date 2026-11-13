@@ -50,6 +50,8 @@ default = ["servo"]
 servo = ["vibeeye-app/servo"]
 surrealdb = ["vibeeye-app/surrealdb"]
 embeddings = ["surrealdb", "vibeeye-app/embeddings", "dep:dotenvy"]
+# Phase 6.4 prototype: Spider HTTP-first crawl engine (--engine spider).
+spider-crawl = ["vibeeye-app/spider-crawl"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

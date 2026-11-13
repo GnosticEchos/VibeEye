@@ -32,6 +32,9 @@ url = "2.5"
 dpi = "0.1"
 rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
 
+# Spider HTTP-first crawler (Phase 6.4 prototype; feature-gated, no Chrome)
+spider = { version = "2.53", default-features = false, features = ["sync", "encoding", "time"] }
+
 # MCP SDK (official): dual-protocol (2025-xx initialize + 2026-07-28
 # per-request _meta) with auto-negotiation. Replaces rust-mcp-sdk 2.0, which
 # is 2026-07-28-only and cannot handshake with 2025-era clients.

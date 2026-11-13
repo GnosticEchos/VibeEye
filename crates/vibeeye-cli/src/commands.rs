@@ -65,6 +65,7 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
             #[cfg(feature = "embeddings")]
             embed,
             devtools,
+            engine,
         } => {
             crawl_command(
                 url,
@@ -86,6 +87,7 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
                 #[cfg(feature = "embeddings")]
                 embed,
                 devtools,
+                engine,
             )
             .await
         }
@@ -169,6 +171,7 @@ async fn crawl_command(
     #[cfg(feature = "surrealdb")] surrealdb: bool,
     #[cfg(feature = "embeddings")] embed: bool,
     devtools: bool,
+    engine: Option<String>,
 ) -> Result<()> {
     if devtools {
         // SAFETY: called before any threads are spawned (engine starts after this)
@@ -192,6 +195,47 @@ async fn crawl_command(
 
     #[cfg(feature = "surrealdb")]
     let surreal_output = setup_surreal_output(surrealdb, &profile, &url).await?;
+
+    // Engine selection: servo (default, renders JS) or spider (HTTP-first).
+    match engine.as_deref() {
+        None | Some("servo") => {}
+        #[cfg(feature = "spider-crawl")]
+        Some("spider") => {
+            let opts = build_crawl_options(
+                url,
+                seed_urls,
+                max_depth,
+                max_pages,
+                max_discovered_urls,
+                content_format,
+                respect_robots,
+                requests_per_second,
+                same_origin,
+                timeout,
+                sitemap,
+                output,
+                output_urls,
+                profile,
+                #[cfg(feature = "surrealdb")]
+                surreal_output,
+                #[cfg(feature = "embeddings")]
+                embed,
+            );
+            vibeeye_app::crawl::spider_driver::run(opts).await?;
+            clean_exit();
+        }
+        #[cfg(not(feature = "spider-crawl"))]
+        Some("spider") => {
+            return Err(anyhow::anyhow!(
+                "--engine spider requires building with the spider-crawl feature"
+            ));
+        }
+        Some(other) => {
+            return Err(anyhow::anyhow!(
+                "unknown engine '{other}'; expected servo or spider"
+            ));
+        }
+    }
 
     let opts = build_crawl_options(
         url,

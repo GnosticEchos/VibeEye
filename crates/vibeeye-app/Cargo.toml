@@ -60,12 +60,15 @@ surrealdb = { workspace = true, optional = true }
 indicatif = { workspace = true, optional = true }
 comfy-table = { workspace = true, optional = true }
 dotenvy = { workspace = true, optional = true }
+spider = { workspace = true, optional = true }
 
 [features]
 default = []
 servo = ["dep:servo"]
 surrealdb = ["dep:surrealdb"]
 embeddings = ["surrealdb", "dep:indicatif", "dep:comfy-table", "dep:dotenvy"]
+# Phase 6.4 prototype: Spider HTTP-first crawl driver (no Chrome).
+spider-crawl = ["dep:spider"]
 
 [dev-dependencies]
 mockall = { workspace = true }

@@ -145,6 +145,11 @@ pub enum Commands {
         /// Enable DevTools server on a random port for debugging
         #[arg(long)]
         devtools: bool,
+
+        /// Crawl engine: servo (default, renders JS) or spider (HTTP-first
+        /// prototype; requires the spider-crawl feature)
+        #[arg(long)]
+        engine: Option<String>,
     },
 
     /// Import crawl data into SurrealDB
