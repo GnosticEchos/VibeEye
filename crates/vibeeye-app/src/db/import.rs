@@ -68,6 +68,10 @@ fn build_page_record(
         format: format.to_string(),
         crawled_at: chrono::Utc::now(),
         meta: None,
+        etag: None,
+        last_modified: None,
+        content_hash: None,
+        pipeline_version: None,
     }
 }
 

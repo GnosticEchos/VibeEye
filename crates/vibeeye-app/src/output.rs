@@ -26,6 +26,28 @@ pub struct CrawlResult {
     /// persistence; skipped in serialization to keep JSONL output compact.
     #[serde(skip, default)]
     pub links: Vec<String>,
+    /// SHA-256 of the captured HTML (incremental-crawl skip identity).
+    #[serde(default)]
+    pub content_hash: Option<String>,
+    /// HTTP ETag from the network probe, when present.
+    #[serde(default)]
+    pub etag: Option<String>,
+    /// HTTP Last-Modified from the network probe, when present.
+    #[serde(default)]
+    pub last_modified: Option<String>,
+    /// True when the stored page is already current (same hash + pipeline);
+    /// sinks must not re-embed or re-chunk it.
+    #[serde(default)]
+    pub unchanged: bool,
+}
+
+/// Freshness state of a previously persisted page (6.7).
+#[derive(Debug, Clone, Default)]
+pub struct PageFreshness {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub content_hash: Option<String>,
+    pub pipeline_version: Option<String>,
 }
 
 /// Summary of a finished crawl, passed to `CrawlOutput::finish_job`.
@@ -51,6 +73,14 @@ pub trait CrawlOutput: Send + Sync + std::fmt::Debug {
     /// Called once after the last batch with final counts. Default: no-op.
     async fn finish_job(&self, _stats: JobStats) -> Result<()> {
         Ok(())
+    }
+
+    /// Freshness of a previously persisted page, if the sink tracks one.
+    /// Crawlers probe this before fetching: a matching ETag skips the fetch
+    /// entirely; a matching content hash skips re-chunking/re-embedding.
+    /// Default: None (no freshness tracking).
+    async fn freshness(&self, _url: &str) -> Option<PageFreshness> {
+        None
     }
 }
 
@@ -218,6 +248,10 @@ mod tests {
             local_storage: None,
             meta: None,
             links: Vec::new(),
+            content_hash: None,
+            etag: None,
+            last_modified: None,
+            unchanged: false,
         }
     }
 

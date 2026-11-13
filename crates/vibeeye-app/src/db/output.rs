@@ -45,6 +45,10 @@ impl SurrealOutput {
             format: result.format.clone(),
             crawled_at: Utc::now(),
             meta: result.meta.clone(),
+            etag: result.etag.clone(),
+            last_modified: result.last_modified.clone(),
+            content_hash: result.content_hash.clone(),
+            pipeline_version: Some(pipeline_version(self.embed_model())),
         };
         self.client.insert_page(&record).await
     }
@@ -55,10 +59,24 @@ impl SurrealOutput {
         &self,
         results: &[CrawlResult],
     ) -> Result<HashMap<String, RecordId>> {
-        let records: Vec<PageRecord> = results
-            .iter()
-            .filter(|r| r.error.is_none())
-            .map(|result| PageRecord {
+        // Unchanged pages (same content hash + pipeline version) are touched,
+        // not rewritten — their chunks and embeddings stay valid.
+        let mut records: Vec<PageRecord> = Vec::new();
+        let mut unchanged_ids: HashMap<String, RecordId> = HashMap::new();
+        for result in results.iter().filter(|r| r.error.is_none()) {
+            if result.unchanged {
+                self.client.touch_page(&self.group, &result.url).await?;
+                if let Some(id) = self
+                    .client
+                    .resolve_page_ids(&self.group, std::slice::from_ref(&result.url))
+                    .await?
+                    .remove(&result.url)
+                {
+                    unchanged_ids.insert(result.url.clone(), id);
+                }
+                continue;
+            }
+            records.push(PageRecord {
                 id: None,
                 group: self.group.clone(),
                 url: result.url.clone(),
@@ -68,14 +86,20 @@ impl SurrealOutput {
                 format: result.format.clone(),
                 crawled_at: Utc::now(),
                 meta: result.meta.clone(),
-            })
-            .collect();
-
-        if records.is_empty() {
-            return Ok(HashMap::new());
+                etag: result.etag.clone(),
+                last_modified: result.last_modified.clone(),
+                content_hash: result.content_hash.clone(),
+                pipeline_version: Some(pipeline_version(self.embed_model())),
+            });
         }
 
-        self.client.insert_pages_batch(&records).await
+        let mut map = if records.is_empty() {
+            HashMap::new()
+        } else {
+            self.client.insert_pages_batch(&records).await?
+        };
+        map.extend(unchanged_ids);
+        Ok(map)
     }
 }
 
@@ -102,7 +126,9 @@ impl crate::output::CrawlOutput for SurrealOutput {
 
         #[cfg(feature = "embeddings")]
         if let Some(config) = &self.embed_config {
-            self.embed_and_index(results, &page_ids, config)
+            let changed: Vec<CrawlResult> =
+                results.iter().filter(|r| !r.unchanged).cloned().collect();
+            self.embed_and_index(&changed, &page_ids, config)
                 .await
                 .map_err(|e| {
                     crate::Error::Database(format!("embedding post-processing failed: {e}"))
@@ -110,6 +136,14 @@ impl crate::output::CrawlOutput for SurrealOutput {
         }
 
         Ok(())
+    }
+
+    async fn freshness(&self, url: &str) -> Option<crate::output::PageFreshness> {
+        self.client
+            .get_page_freshness(&self.group, url)
+            .await
+            .ok()
+            .flatten()
     }
 
     async fn begin_job(&self, seed_url: &str) -> crate::Result<()> {
@@ -133,8 +167,31 @@ impl crate::output::CrawlOutput for SurrealOutput {
     }
 }
 
+/// Skip identity (6.7): content_hash + pipeline_version decide whether a
+/// page is reprocessed. Pipeline version covers extractor/chunker/model
+/// changes; bump CARGO_PKG_VERSION on pipeline changes.
+pub(crate) fn pipeline_version(model: Option<&str>) -> String {
+    format!(
+        "vibeeye:{}:{}",
+        env!("CARGO_PKG_VERSION"),
+        model.unwrap_or("none")
+    )
+}
+
 #[cfg(feature = "surrealdb")]
 impl SurrealOutput {
+    /// Embedding model name when embedding is configured.
+    fn embed_model(&self) -> Option<&str> {
+        #[cfg(feature = "embeddings")]
+        {
+            self.embed_config.as_ref().map(|c| c.model.as_str())
+        }
+        #[cfg(not(feature = "embeddings"))]
+        {
+            None
+        }
+    }
+
     /// Persist `page -> discovered -> page` edges for links whose target is a
     /// known page (in this batch or already in the database).
     async fn persist_links(
@@ -596,6 +653,10 @@ mod tests {
             local_storage: None,
             meta: None,
             links,
+            content_hash: None,
+            etag: None,
+            last_modified: None,
+            unchanged: false,
         }
     }
 

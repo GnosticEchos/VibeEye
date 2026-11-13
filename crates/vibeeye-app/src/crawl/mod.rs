@@ -362,6 +362,10 @@ fn error_result(url: &str, depth: u32, format: &ContentFormat, err: &crate::Erro
         local_storage: None,
         meta: None,
         links: Vec::new(),
+        content_hash: None,
+        etag: None,
+        last_modified: None,
+        unchanged: false,
     }
 }
 
@@ -466,6 +470,50 @@ async fn crawl_one_page(
     queue: &mut VecDeque<(String, u32)>,
     session: &mut BrowserSession,
 ) -> CrawlResult {
+    // Incremental crawl, layer 1 (6.7): if a freshness-tracking sink knows
+    // this page and the HTTP probe returns the same ETag, skip the fetch.
+    // Unchanged results carry no content (sinks that don't track freshness
+    // return None and always get full fetches).
+    if let Some(meta) = crate::tools::common::resolve_url_metadata(url).await {
+        for output in &opts.outputs {
+            if let Some(fresh) = output.freshness(url).await {
+                let etag_hit = meta.etag.is_some() && fresh.etag.as_deref() == meta.etag.as_deref();
+                let lm_hit = meta.last_modified.is_some()
+                    && fresh.last_modified.as_deref() == meta.last_modified.as_deref();
+                if etag_hit || lm_hit {
+                    debug!(%url, etag_hit, lm_hit, "unchanged (freshness match), skipping fetch");
+                    // Skip rendering, not discovery: the probe's static body
+                    // still feeds the BFS frontier.
+                    let page_url = Url::parse(url).unwrap_or_else(|_| base_url.clone());
+                    let links: Vec<String> = meta
+                        .static_html
+                        .as_deref()
+                        .map(|h| extract_links(h, &page_url))
+                        .unwrap_or_default();
+                    enqueue_discovered_links(&links, depth, base_url, opts, visited, queue);
+                    let links_found = links.len();
+                    return CrawlResult {
+                        url: url.to_string(),
+                        depth,
+                        content: String::new(),
+                        format: format_name(&opts.format),
+                        title: None,
+                        links_found,
+                        error: None,
+                        http_status: Some(meta.status),
+                        local_storage: None,
+                        meta: None,
+                        links,
+                        content_hash: fresh.content_hash,
+                        etag: meta.etag.clone(),
+                        last_modified: meta.last_modified.clone(),
+                        unchanged: true,
+                    };
+                }
+            }
+        }
+    }
+
     let capture = match fetch_with_session(url, session, opts).await {
         Ok(c) => c,
         Err(err) => return error_result(url, depth, &opts.format, &err),
@@ -486,6 +534,10 @@ async fn crawl_one_page(
             local_storage: capture.local_storage,
             meta: None,
             links: Vec::new(),
+            content_hash: None,
+            etag: None,
+            last_modified: None,
+            unchanged: false,
         };
     }
 
@@ -544,6 +596,10 @@ pub(crate) fn extract_and_build(
             local_storage: capture.local_storage,
             meta,
             links: Vec::new(),
+            content_hash: capture.content_hash.clone(),
+            etag: capture.etag.clone(),
+            last_modified: capture.last_modified.clone(),
+            unchanged: false,
         },
         Err(e) => CrawlResult {
             url: capture.url,
@@ -557,6 +613,10 @@ pub(crate) fn extract_and_build(
             local_storage: capture.local_storage,
             meta,
             links: Vec::new(),
+            content_hash: capture.content_hash.clone(),
+            etag: capture.etag.clone(),
+            last_modified: capture.last_modified.clone(),
+            unchanged: false,
         },
     }
 }
@@ -864,6 +924,10 @@ mod tests {
                 local_storage: None,
                 meta: None,
                 links: Vec::new(),
+                content_hash: None,
+                etag: None,
+                last_modified: None,
+                unchanged: false,
             },
             CrawlResult {
                 url: "https://example.com/page2".to_string(),
@@ -877,6 +941,10 @@ mod tests {
                 local_storage: None,
                 meta: None,
                 links: Vec::new(),
+                content_hash: None,
+                etag: None,
+                last_modified: None,
+                unchanged: false,
             },
         ];
 
@@ -936,6 +1004,9 @@ mod tests {
             title: Some("Test Page".to_string()),
             http_status: None,
             local_storage: None,
+            etag: None,
+            last_modified: None,
+            content_hash: None,
         };
 
         let result = extract_and_build(

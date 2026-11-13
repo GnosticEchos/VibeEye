@@ -12396,6 +12396,7 @@ dependencies = [
  "serde",
  "serde_json",
  "servo",
+ "sha2 0.11.1",
  "spider",
  "surrealdb",
  "sysinfo 0.33.1",

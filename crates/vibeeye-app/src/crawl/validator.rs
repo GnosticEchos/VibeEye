@@ -118,6 +118,9 @@ mod tests {
             title: Some(title.to_string()),
             http_status: status,
             local_storage: None,
+            etag: None,
+            last_modified: None,
+            content_hash: None,
         }
     }
 

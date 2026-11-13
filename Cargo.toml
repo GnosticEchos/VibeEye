@@ -33,6 +33,7 @@ dpi = "0.1"
 rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
 
 # Spider HTTP-first crawler (Phase 6.4 prototype; feature-gated, no Chrome)
+sha2 = "0.11"
 spider = { version = "2.53", default-features = false, features = ["sync", "encoding", "time"] }
 
 # MCP SDK (official): dual-protocol (2025-xx initialize + 2026-07-28

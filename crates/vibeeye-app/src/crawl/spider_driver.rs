@@ -75,6 +75,9 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             title: None,
             http_status: Some(status),
             local_storage: None,
+            etag: None,
+            last_modified: None,
+            content_hash: None,
         };
 
         // Auto-split: JS-suspect pages (scripts present, link-poor static
@@ -147,6 +150,10 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                     local_storage: None,
                     meta: None,
                     links: Vec::new(),
+                    content_hash: None,
+                    etag: None,
+                    last_modified: None,
+                    unchanged: false,
                 }
             }
         };

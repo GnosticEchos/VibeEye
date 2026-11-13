@@ -16,6 +16,12 @@ pub struct PageCapture {
     /// fabricated 200.
     pub http_status: Option<u16>,
     pub local_storage: Option<HashMap<String, String>>,
+    /// HTTP ETag from the probe, when present.
+    pub etag: Option<String>,
+    /// HTTP Last-Modified from the probe, when present.
+    pub last_modified: Option<String>,
+    /// SHA-256 of the final HTML.
+    pub content_hash: Option<String>,
 }
 
 /// Outcome of the lightweight HTTP probe: final URL after redirects, the
@@ -25,6 +31,8 @@ pub(crate) struct UrlMetadata {
     pub final_url: String,
     pub status: u16,
     pub static_html: Option<String>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
 }
 
 /// Bodies larger than this are not retained by the probe.
@@ -44,6 +52,16 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
         .ok()?;
     let response = client.get(url).send().await.ok()?;
     let status = response.status().as_u16();
+    let etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let last_modified = response
+        .headers()
+        .get(reqwest::header::LAST_MODIFIED)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     let final_url = response.url().to_string();
     let static_html = match response.content_length() {
         Some(len) if len > MAX_PROBE_BODY => None,
@@ -61,7 +79,18 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
         },
         status,
         static_html,
+        etag,
+        last_modified,
     })
+}
+
+/// SHA-256 hex of page HTML — the content-level skip identity.
+pub(crate) fn content_hash(html: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(html.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Navigate to a URL and capture page data. Single-page tools capture with a
@@ -113,6 +142,8 @@ pub async fn capture_page(
     } else {
         resolve_url_metadata(url).await
     };
+    let etag = metadata.as_ref().and_then(|m| m.etag.clone());
+    let last_modified = metadata.as_ref().and_then(|m| m.last_modified.clone());
     let resolved_url = metadata
         .as_ref()
         .map(|m| m.final_url.clone())
@@ -174,12 +205,16 @@ pub async fn capture_page(
         None
     };
 
+    let hash = content_hash(&html);
     Ok(PageCapture {
         url: current_url,
         html,
         title,
         http_status,
         local_storage,
+        etag,
+        last_modified,
+        content_hash: Some(hash),
     })
 }
 

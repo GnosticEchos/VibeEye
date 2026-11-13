@@ -23,6 +23,18 @@ pub struct PageRecord {
     pub crawled_at: DateTime<Utc>,
     /// Structured metadata (JSON-LD, Open Graph, IndexedDB dump).
     pub meta: Option<serde_json::Value>,
+    /// HTTP ETag at crawl time (incremental-crawl short-circuit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    /// HTTP Last-Modified at crawl time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
+    /// SHA-256 of captured HTML (skip identity).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    /// Pipeline version at crawl time (skip identity component).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline_version: Option<String>,
 }
 
 /// A discovered link (graph edge) between two pages.

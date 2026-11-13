@@ -74,14 +74,22 @@ impl DbClient {
                     depth: $depth,
                     format: $format,
                     crawled_at: $crawled_at,
-                    meta: $meta
+                    meta: $meta,
+                    etag: $etag,
+                    last_modified: $last_modified,
+                    content_hash: $content_hash,
+                    pipeline_version: $pipeline_version
                 }] ON DUPLICATE KEY UPDATE
                     title = $title,
                     content = $content,
                     depth = $depth,
                     format = $format,
                     crawled_at = $crawled_at,
-                    meta = $meta",
+                    meta = $meta,
+                    etag = $etag,
+                    last_modified = $last_modified,
+                    content_hash = $content_hash,
+                    pipeline_version = $pipeline_version",
             )
             .bind(("group", record.group.clone()))
             .bind(("url", record.url.clone()))
@@ -91,6 +99,10 @@ impl DbClient {
             .bind(("format", record.format.clone()))
             .bind(("crawled_at", record.crawled_at))
             .bind(("meta", record.meta.clone()))
+            .bind(("etag", record.etag.clone()))
+            .bind(("last_modified", record.last_modified.clone()))
+            .bind(("content_hash", record.content_hash.clone()))
+            .bind(("pipeline_version", record.pipeline_version.clone()))
             .await?;
         let raw: Vec<serde_json::Value> = result.take(0)?;
         raw.into_iter()
@@ -119,14 +131,14 @@ impl DbClient {
             parts.push(format!(
                 "{{ group: $group{i}, url: $url{i}, title: $title{i}, \
                  content: $content{i}, depth: $depth{i}, format: $format{i}, \
-                 crawled_at: $crawled_at{i}, meta: $meta{i} }}"
+                 crawled_at: $crawled_at{i}, meta: $meta{i}, etag: $etag{i},                  last_modified: $last_modified{i}, content_hash: $content_hash{i},                  pipeline_version: $pipeline_version{i} }}"
             ));
         }
         let sql = format!(
             "INSERT INTO page [{}] ON DUPLICATE KEY UPDATE \
              title = $input.title, content = $input.content, \
              depth = $input.depth, format = $input.format, \
-             crawled_at = $input.crawled_at, meta = $input.meta",
+             crawled_at = $input.crawled_at, meta = $input.meta,              etag = $input.etag, last_modified = $input.last_modified,              content_hash = $input.content_hash, pipeline_version = $input.pipeline_version",
             parts.join(", ")
         );
         let mut query = self.query(&sql);
@@ -139,6 +151,13 @@ impl DbClient {
             query = query.bind((format!("format{i}"), record.format.clone()));
             query = query.bind((format!("crawled_at{i}"), record.crawled_at));
             query = query.bind((format!("meta{i}"), record.meta.clone()));
+            query = query.bind((format!("etag{i}"), record.etag.clone()));
+            query = query.bind((format!("last_modified{i}"), record.last_modified.clone()));
+            query = query.bind((format!("content_hash{i}"), record.content_hash.clone()));
+            query = query.bind((
+                format!("pipeline_version{i}"),
+                record.pipeline_version.clone(),
+            ));
         }
         let raw: Vec<serde_json::Value> = query.await?.take(0)?;
 
@@ -273,6 +292,46 @@ impl DbClient {
             .filter_map(|v| v.as_str().map(|s| s.to_string()))
             .collect();
         Ok(groups)
+    }
+
+    /// Freshness state of a persisted page (incremental crawling, 6.7).
+    pub async fn get_page_freshness(
+        &self,
+        group: &str,
+        url: &str,
+    ) -> Result<Option<crate::output::PageFreshness>> {
+        let mut resp = self
+            .query(
+                "SELECT etag, last_modified, content_hash, pipeline_version FROM page \
+                 WHERE `group` = $group AND url = $url",
+            )
+            .bind(("group", group.to_string()))
+            .bind(("url", url.to_string()))
+            .await?;
+        let raw: Vec<serde_json::Value> = resp.take(0)?;
+        Ok(raw
+            .into_iter()
+            .next()
+            .map(|v| crate::output::PageFreshness {
+                etag: v["etag"].as_str().map(|s| s.to_string()),
+                last_modified: v["last_modified"].as_str().map(|s| s.to_string()),
+                content_hash: v["content_hash"].as_str().map(|s| s.to_string()),
+                pipeline_version: v["pipeline_version"].as_str().map(|s| s.to_string()),
+            }))
+    }
+
+    /// Refresh crawled_at for an unchanged page (no content/chunk writes).
+    pub async fn touch_page(&self, group: &str, url: &str) -> Result<()> {
+        let response = self
+            .query(
+                "UPDATE page SET crawled_at = time::now() \
+                 WHERE `group` = $group AND url = $url",
+            )
+            .bind(("group", group.to_string()))
+            .bind(("url", url.to_string()))
+            .await?;
+        response.check()?;
+        Ok(())
     }
 
     /// Resolve URLs to existing page record IDs within a group.
@@ -892,6 +951,10 @@ mod tests {
             format: "markdown".to_string(),
             crawled_at: Utc::now(),
             meta: None,
+            etag: None,
+            last_modified: None,
+            content_hash: None,
+            pipeline_version: None,
         };
         db.insert_page(&page).await?;
 
@@ -918,6 +981,10 @@ mod tests {
             format: "markdown".to_string(),
             crawled_at: Utc::now(),
             meta: None,
+            etag: None,
+            last_modified: None,
+            content_hash: None,
+            pipeline_version: None,
         };
         let page2 = PageRecord {
             id: None,
@@ -929,6 +996,10 @@ mod tests {
             format: "markdown".to_string(),
             crawled_at: Utc::now(),
             meta: None,
+            etag: None,
+            last_modified: None,
+            content_hash: None,
+            pipeline_version: None,
         };
         let id1 = db.insert_page(&page1).await?;
         let id2 = db.insert_page(&page2).await?;
@@ -966,6 +1037,10 @@ mod tests {
             format: "html".to_string(),
             crawled_at: Utc::now(),
             meta: None,
+            etag: None,
+            last_modified: None,
+            content_hash: None,
+            pipeline_version: None,
         };
         db.insert_page(&page3).await?;
 
@@ -1042,6 +1117,10 @@ mod tests {
             local_storage: None,
             meta: None,
             links: vec![],
+            content_hash: None,
+            etag: None,
+            last_modified: None,
+            unchanged: false,
         }];
         db.upsert_crawl_urls("blog", Some(&job), &results, &Default::default())
             .await?;
@@ -1120,6 +1199,10 @@ mod tests {
             format: "markdown".to_string(),
             crawled_at: Utc::now(),
             meta: None,
+            etag: None,
+            last_modified: None,
+            content_hash: None,
+            pipeline_version: None,
         };
         let page_id = db.insert_page(&page).await?;
 
@@ -1149,6 +1232,10 @@ mod tests {
             format: "markdown".to_string(),
             crawled_at: Utc::now(),
             meta: None,
+            etag: None,
+            last_modified: None,
+            content_hash: None,
+            pipeline_version: None,
         };
         let page_id = db.insert_page(&page).await?;
 
@@ -1186,6 +1273,10 @@ mod tests {
             format: "markdown".to_string(),
             crawled_at: Utc::now(),
             meta: None,
+            etag: None,
+            last_modified: None,
+            content_hash: None,
+            pipeline_version: None,
         };
         let page_id = db.insert_page(&page).await?;
 

@@ -227,6 +227,10 @@ mod tests {
             format: "markdown".to_string(),
             crawled_at: Utc::now(),
             meta: Some(serde_json::json!({"json_ld": {"type": "Article"}})),
+            etag: None,
+            last_modified: None,
+            content_hash: None,
+            pipeline_version: None,
         };
         let id_a = src
             .insert_page(&page("https://x/a", "Alpha", "hello surreal world"))
