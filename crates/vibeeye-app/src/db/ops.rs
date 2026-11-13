@@ -303,6 +303,35 @@ impl DbClient {
         Ok(map)
     }
 
+    /// Resolve page record IDs back to URLs (for error messages).
+    pub async fn resolve_page_urls(
+        &self,
+        ids: impl IntoIterator<Item = &surrealdb::types::RecordId>,
+    ) -> Result<std::collections::HashMap<surrealdb::types::RecordId, String>> {
+        let ids: Vec<surrealdb::types::RecordId> = ids.into_iter().cloned().collect();
+        // RecordId contains interior mutability; keys are never mutated here.
+        #[allow(clippy::mutable_key_type)]
+        let mut map = std::collections::HashMap::new();
+        if ids.is_empty() {
+            return Ok(map);
+        }
+        let mut resp = self
+            .query("SELECT id, url FROM page WHERE id IN $ids")
+            .bind(("ids", ids))
+            .await?;
+        let raw: Vec<serde_json::Value> = resp.take(0)?;
+        for v in raw {
+            if let (Some(id_str), Some(url)) = (
+                v.get("id").and_then(|i| i.as_str()),
+                v.get("url").and_then(|u| u.as_str()),
+            ) && let Ok(id) = surrealdb::types::RecordId::parse_simple(id_str)
+            {
+                map.insert(id, url.to_string());
+            }
+        }
+        Ok(map)
+    }
+
     /// Record attempted URLs (success and failure) in `crawl_url`.
     /// Every attempted URL gets a durable record with diagnostics.
     pub async fn upsert_crawl_urls(

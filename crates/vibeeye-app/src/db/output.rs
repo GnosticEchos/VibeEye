@@ -437,11 +437,24 @@ impl SurrealOutput {
         }
         tracing::debug!(page_count = by_page.len(), "chunk records grouped by page");
 
-        let mut failed_pages = 0;
+        // Resolve page IDs to URLs up front so failures name the page.
+        // RecordId contains interior mutability; keys are never mutated here.
+        #[allow(clippy::mutable_key_type)]
+        let page_urls = self
+            .client
+            .resolve_page_urls(by_page.keys())
+            .await
+            .unwrap_or_default();
+
+        let mut failed: Vec<String> = Vec::new();
         let total_inserted = std::sync::atomic::AtomicUsize::new(0);
         for (page_id, records) in by_page {
             let count = records.len();
-            tracing::debug!(chunk_count = count, ?page_id, "replacing chunks for page");
+            let page_label = page_urls
+                .get(&page_id)
+                .cloned()
+                .unwrap_or_else(|| format!("{page_id:?}"));
+            tracing::debug!(chunk_count = count, %page_label, "replacing chunks for page");
             match self
                 .client
                 .replace_chunks_for_page(&page_id, &records)
@@ -452,22 +465,23 @@ impl SurrealOutput {
                     tracing::debug!(chunk_count = count, "chunks replaced successfully");
                 }
                 Err(e) => {
-                    failed_pages += 1;
                     tracing::warn!(
                         chunk_count = count,
-                        ?page_id,
+                        %page_label,
                         error = %e,
                         "chunk replacement failed"
                     );
+                    failed.push(format!("{page_label}: {e}"));
                 }
             }
         }
-        if failed_pages > 0 {
+        if !failed.is_empty() {
             progress.lock().unwrap().finish();
             monitor.report();
             return Err(anyhow::anyhow!(
-                "chunk replacement failed for {} page(s); previous chunks were preserved",
-                failed_pages
+                "chunk replacement failed for {} page(s); previous chunks were preserved: {}",
+                failed.len(),
+                failed.join(" | ")
             ));
         }
 
