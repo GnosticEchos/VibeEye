@@ -674,7 +674,13 @@ impl DbClient {
         bm25_limit: usize,
         knn_limit: usize,
     ) -> Result<Vec<crate::db::models::HybridResult>> {
-        let _span = tracing::info_span!("hybrid_cascade", group, bm25_limit, knn_limit).entered();
+        tracing::info!(
+            mode = "cascade",
+            group,
+            bm25_limit,
+            knn_limit,
+            "hybrid search"
+        );
         let hits = self.bm25_candidates(group, text_query, bm25_limit).await?;
         tracing::debug!(candidates = hits.len(), "bm25 candidates");
 
@@ -713,8 +719,14 @@ impl DbClient {
         limit: usize,
     ) -> Result<Vec<crate::db::models::HybridResult>> {
         const RRF_K: f64 = 60.0;
-        let _span =
-            tracing::info_span!("hybrid_rrf", group, bm25_limit, knn_limit, limit).entered();
+        tracing::info!(
+            mode = "rrf",
+            group,
+            bm25_limit,
+            knn_limit,
+            limit,
+            "hybrid search"
+        );
 
         // Independent path 1: BM25 page ranking.
         let bm25_hits = self.bm25_candidates(group, text_query, bm25_limit).await?;
