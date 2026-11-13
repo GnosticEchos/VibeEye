@@ -257,6 +257,11 @@ pub enum DbCommands {
         #[arg(long, default_value = "50")]
         bm25_limit: usize,
 
+        /// Fusion mode: cascade (BM25 gates vector) or rrf (independent
+        /// paths fused by reciprocal rank)
+        #[arg(long, default_value = "cascade")]
+        mode: String,
+
         /// Output format
         #[arg(short, long, default_value = "json")]
         format: OutputFormat,

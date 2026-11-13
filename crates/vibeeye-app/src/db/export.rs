@@ -314,6 +314,16 @@ mod tests {
             .await?;
         assert!(!hybrid.is_empty(), "hybrid works on imported data");
 
+        let rrf = dst
+            .rrf_search(Some("g"), "surreal", &[1.0, 0.0, 0.0], 10, 2, 2)
+            .await?;
+        assert!(!rrf.is_empty(), "RRF fusion works on imported data");
+        assert!(
+            rrf.iter()
+                .all(|r| r.vector_distance.is_some() || r.bm25_score.is_some()),
+            "RRF results carry source scores"
+        );
+
         // Group mismatch is rejected, not silently diverted.
         let err = import(&dst, "other", ImportSource::SurqlFile(file.path())).await;
         assert!(err.is_err(), "importing under wrong group must fail");

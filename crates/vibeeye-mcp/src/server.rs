@@ -231,8 +231,9 @@ impl VibeEyeMcp {
         text_result(&results)
     }
 
-    /// Hybrid search: BM25 pre-filter followed by vector rerank. Combines
-    /// keyword and semantic matching. Optional group filter.
+    /// Hybrid search combining keyword and semantic matching. mode=cascade
+    /// (default): BM25 pre-filter then vector rerank. mode=rrf: independent
+    /// retrieval paths fused by reciprocal rank. Optional group filter.
     #[tool(name = "db_hybrid")]
     async fn db_hybrid(
         &self,
@@ -243,17 +244,38 @@ impl VibeEyeMcp {
             .embed_single(&args.query)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let results = self
-            .db
-            .hybrid_search(
-                args.group.as_deref(),
-                &args.query,
-                &embedding,
-                args.bm25_limit as usize,
-                args.limit as usize,
-            )
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let results = match args.mode.as_str() {
+            "cascade" => {
+                self.db
+                    .hybrid_search(
+                        args.group.as_deref(),
+                        &args.query,
+                        &embedding,
+                        args.bm25_limit as usize,
+                        args.limit as usize,
+                    )
+                    .await
+            }
+            "rrf" => {
+                self.db
+                    .rrf_search(
+                        args.group.as_deref(),
+                        &args.query,
+                        &embedding,
+                        args.bm25_limit as usize,
+                        args.limit as usize,
+                        args.limit as usize,
+                    )
+                    .await
+            }
+            other => {
+                return Err(McpError::invalid_params(
+                    format!("unknown mode '{other}'; expected cascade or rrf"),
+                    None,
+                ));
+            }
+        }
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         text_result(&results)
     }
 }

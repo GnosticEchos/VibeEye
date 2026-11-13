@@ -573,8 +573,9 @@ async fn db_command(command: DbCommands) -> Result<()> {
             group,
             limit,
             bm25_limit,
+            mode,
             format,
-        } => db_hybrid(&client, query, group, limit, bm25_limit, format).await,
+        } => db_hybrid(&client, query, group, limit, bm25_limit, mode, format).await,
         DbCommands::Reset { group } => db_reset(&client, &group).await,
         DbCommands::ResetAll => db_reset_all(&client).await,
     }
@@ -638,14 +639,36 @@ async fn db_hybrid(
     group: Option<String>,
     limit: usize,
     bm25_limit: usize,
+    mode: String,
     format: OutputFormat,
 ) -> Result<()> {
     let config = vibeeye_app::config::embeddings::load_embedding_config()?;
     let provider = vibeeye_app::embed::EmbeddingProvider::new(&config)?;
     let embedding = provider.embed_single(&query).await?;
-    let results = client
-        .hybrid_search(group.as_deref(), &query, &embedding, bm25_limit, limit)
-        .await?;
+    let results = match mode.as_str() {
+        "cascade" => {
+            client
+                .hybrid_search(group.as_deref(), &query, &embedding, bm25_limit, limit)
+                .await?
+        }
+        "rrf" => {
+            client
+                .rrf_search(
+                    group.as_deref(),
+                    &query,
+                    &embedding,
+                    bm25_limit,
+                    limit,
+                    limit,
+                )
+                .await?
+        }
+        other => {
+            return Err(anyhow::anyhow!(
+                "unknown hybrid mode '{other}'; expected cascade or rrf"
+            ));
+        }
+    };
     println!("{}", format_value(&serde_json::to_value(&results)?, format));
     Ok(())
 }

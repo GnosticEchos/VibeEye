@@ -88,7 +88,10 @@ pub struct VectorResult {
     pub page_title: Option<String>,
     pub chunk_text: String,
     pub heading_path: Vec<String>,
-    pub score: f64,
+    /// Vector distance (lower = more similar; cosine distance from the index).
+    /// Named for what it is — not a "score".
+    #[serde(rename = "vector_distance", alias = "score")]
+    pub vector_distance: f64,
 }
 
 /// Result of a hybrid BM25 + vector search.
@@ -100,7 +103,9 @@ pub struct HybridResult {
     pub heading_path: Vec<String>,
     pub chunk_index: i32,
     pub bm25_score: Option<f64>,
-    pub vector_score: Option<f64>,
+    /// Vector distance (lower = more similar).
+    #[serde(rename = "vector_distance", alias = "vector_score")]
+    pub vector_distance: Option<f64>,
     #[serde(default)]
     pub expanded_text: String,
 }

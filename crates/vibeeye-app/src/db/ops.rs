@@ -526,6 +526,17 @@ impl DbClient {
 }
 
 #[cfg(feature = "embeddings")]
+/// A BM25 candidate page (ID-keyed; URLs are display-only).
+struct PageHit {
+    id: surrealdb::types::RecordId,
+    /// Canonical string form (as serialized by the DB) — the fusion key.
+    id_str: String,
+    url: String,
+    title: Option<String>,
+    score: f64,
+}
+
+#[cfg(feature = "embeddings")]
 impl DbClient {
     /// Insert chunks for a page, batched in groups of 500 to avoid
     /// SurrealDB HNSW index thrashing. Every chunk is inserted — nothing
@@ -652,7 +663,9 @@ impl DbClient {
         Ok(results)
     }
 
-    /// Hybrid search: BM25 pre-filter on pages, then KNN on their chunks.
+    /// Hybrid search (cascade): BM25 pre-filter on pages, then KNN on their
+    /// chunks. BM25 gating means vector recall cannot recover pages BM25
+    /// missed — use `rrf_search` for independent retrieval + rank fusion.
     pub async fn hybrid_search(
         &self,
         group: Option<&str>,
@@ -661,18 +674,150 @@ impl DbClient {
         bm25_limit: usize,
         knn_limit: usize,
     ) -> Result<Vec<crate::db::models::HybridResult>> {
-        let (candidate_urls, bm25_scores) =
-            self.bm25_candidates(group, text_query, bm25_limit).await?;
+        let hits = self.bm25_candidates(group, text_query, bm25_limit).await?;
 
-        if candidate_urls.is_empty() {
+        if hits.is_empty() {
             return Ok(Vec::new());
         }
 
-        let raw = self
-            .vector_chunk_query(group, query_embedding, knn_limit, Some(candidate_urls))
-            .await?;
+        let bm25_scores: std::collections::HashMap<String, f64> =
+            hits.iter().map(|h| (h.url.clone(), h.score)).collect();
+        let page_ids: Vec<surrealdb::types::RecordId> = hits.iter().map(|h| h.id.clone()).collect();
+        // Adaptive (7.3): small candidate pools rank exactly (no HNSW walk);
+        // large pools use the index. Threshold from benchmarks, not guesses.
+        const EXACT_RERANK_THRESHOLD: usize = 100;
+        let raw = if page_ids.len() < EXACT_RERANK_THRESHOLD {
+            self.exact_cosine_chunks(group, query_embedding, Some(page_ids), knn_limit)
+                .await?
+        } else {
+            self.vector_chunk_query(group, query_embedding, knn_limit, Some(page_ids))
+                .await?
+        };
 
         self.assemble_hybrid_results(group, raw, &bm25_scores).await
+    }
+
+    /// Hybrid search (RRF): independent BM25 and vector retrieval, fused by
+    /// reciprocal rank over page IDs. Vector candidates are aggregated to
+    /// pages (best chunk per page) before fusion so chunk-heavy pages cannot
+    /// crowd the fused list.
+    pub async fn rrf_search(
+        &self,
+        group: Option<&str>,
+        text_query: &str,
+        query_embedding: &[f32],
+        bm25_limit: usize,
+        knn_limit: usize,
+        limit: usize,
+    ) -> Result<Vec<crate::db::models::HybridResult>> {
+        const RRF_K: f64 = 60.0;
+
+        // Independent path 1: BM25 page ranking.
+        let bm25_hits = self.bm25_candidates(group, text_query, bm25_limit).await?;
+        let bm25_scores: std::collections::HashMap<String, f64> =
+            bm25_hits.iter().map(|h| (h.url.clone(), h.score)).collect();
+
+        // Independent path 2: vector chunks over the whole group, aggregated
+        // to one best chunk per page.
+        let vec_raw = self
+            .vector_chunk_query(
+                group,
+                query_embedding,
+                knn_limit.max(bm25_limit).max(20),
+                None,
+            )
+            .await?;
+        let mut best_per_page: std::collections::HashMap<String, (f64, serde_json::Value)> =
+            std::collections::HashMap::new();
+        for v in &vec_raw {
+            let Some(pid) = v["page_id"].as_str() else {
+                continue;
+            };
+            let dist = v["vector_distance"].as_f64().unwrap_or(f64::MAX);
+            match best_per_page.get(pid) {
+                Some((d, _)) if *d <= dist => {}
+                _ => {
+                    best_per_page.insert(pid.to_string(), (dist, v.clone()));
+                }
+            }
+        }
+        let mut vec_ranked: Vec<(&String, f64)> = best_per_page
+            .iter()
+            .map(|(pid, (d, _))| (pid, *d))
+            .collect();
+        vec_ranked.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        // RRF fusion over page record IDs.
+        let mut fused: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+        for (rank, hit) in bm25_hits.iter().enumerate() {
+            *fused.entry(hit.id_str.clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
+        }
+        for (rank, (pid, _)) in vec_ranked.iter().enumerate() {
+            *fused.entry((*pid).clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
+        }
+        let bm25_by_id: std::collections::HashMap<String, &PageHit> =
+            bm25_hits.iter().map(|h| (h.id_str.clone(), h)).collect();
+        let mut ranked: Vec<(String, f64)> = fused.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.truncate(limit);
+
+        // Hydrate: best vector chunk when available; otherwise the page's
+        // first chunk (BM25-only hits).
+        let mut results = Vec::new();
+        let mut expand_keys: Vec<(String, i32)> = Vec::new();
+        for (pid, _rrf) in ranked {
+            let (url, title, chunk_text, chunk_index, vdist) =
+                if let Some((dist, v)) = best_per_page.get(&pid) {
+                    (
+                        v["page_url"].as_str().unwrap_or("").to_string(),
+                        v["page_title"].as_str().map(|t| t.to_string()),
+                        v["chunk_text"].as_str().unwrap_or("").to_string(),
+                        v["chunk_index"].as_i64().unwrap_or(0) as i32,
+                        Some(*dist),
+                    )
+                } else if let Some(hit) = bm25_by_id.get(&pid) {
+                    // BM25-only page: hydrate its first chunk.
+                    let first = self
+                        .first_chunk_text(group, &hit.url)
+                        .await
+                        .unwrap_or_default();
+                    (hit.url.clone(), hit.title.clone(), first, 0, None)
+                } else {
+                    continue;
+                };
+            expand_keys.push((url.clone(), chunk_index));
+            results.push(crate::db::models::HybridResult {
+                page_url: url.clone(),
+                page_title: title,
+                chunk_text,
+                heading_path: vec![],
+                chunk_index,
+                bm25_score: bm25_scores.get(&url).copied(),
+                vector_distance: vdist,
+                expanded_text: String::new(),
+            });
+        }
+        self.apply_expansions(group, results, &expand_keys).await
+    }
+
+    /// First chunk text of a page (for BM25-only RRF hits).
+    async fn first_chunk_text(&self, group: Option<&str>, url: &str) -> Result<String> {
+        let sql = if group.is_some() {
+            "SELECT chunk_text FROM chunk WHERE page.url = $url AND `group` = $group              ORDER BY chunk_index LIMIT 1"
+        } else {
+            "SELECT chunk_text FROM chunk WHERE page.url = $url ORDER BY chunk_index LIMIT 1"
+        };
+        let mut q = self.query(sql).bind(("url", url.to_string()));
+        if let Some(g) = group {
+            q = q.bind(("group", g.to_string()));
+        }
+        let mut resp = q.await?;
+        let raw: Vec<serde_json::Value> = resp.take(0)?;
+        Ok(raw
+            .into_iter()
+            .next()
+            .and_then(|v| v["chunk_text"].as_str().map(|s| s.to_string()))
+            .unwrap_or_default())
     }
 
     async fn assemble_hybrid_results(
@@ -697,7 +842,7 @@ impl DbClient {
                 Err(_) => continue,
             };
             hr.bm25_score = bm25_scores.get(&hr.page_url).copied();
-            hr.vector_score = Some(hr.vector_score.unwrap_or(0.0));
+            hr.vector_distance = Some(hr.vector_distance.unwrap_or(0.0));
             keys.push((hr.page_url.clone(), hr.chunk_index));
             results.push(hr);
         }
@@ -723,13 +868,14 @@ impl DbClient {
         Ok(results)
     }
 
-    /// BM25 pre-filter: return candidate page URLs and a URL → score map.
+    /// BM25 pre-filter: ranked candidate pages (ID-keyed) plus URL→score map
+    /// for display.
     async fn bm25_candidates(
         &self,
         group: Option<&str>,
         text_query: &str,
         limit: usize,
-    ) -> Result<(Vec<String>, std::collections::HashMap<String, f64>)> {
+    ) -> Result<Vec<PageHit>> {
         let raw = self.run_bm25_query(group, text_query, limit).await?;
         Ok(Self::parse_bm25_rows(raw))
     }
@@ -761,81 +907,91 @@ impl DbClient {
             .take(0)?)
     }
 
-    fn parse_bm25_rows(
-        raw: Vec<serde_json::Value>,
-    ) -> (Vec<String>, std::collections::HashMap<String, f64>) {
-        let mut urls = Vec::new();
-        let mut scores = std::collections::HashMap::new();
+    fn parse_bm25_rows(raw: Vec<serde_json::Value>) -> Vec<PageHit> {
+        let mut hits = Vec::new();
         for v in raw {
-            if let Some(url) = v["url"].as_str() {
-                urls.push(url.to_string());
-                if let Some(score) = v["score"].as_f64() {
-                    scores.insert(url.to_string(), score);
-                }
-            }
+            let Some(url) = v["url"].as_str() else {
+                continue;
+            };
+            let Some(id_str) = v["id"].as_str() else {
+                continue;
+            };
+            let Ok(id) = surrealdb::types::RecordId::parse_simple(id_str) else {
+                continue;
+            };
+            hits.push(PageHit {
+                id,
+                id_str: id_str.to_string(),
+                url: url.to_string(),
+                title: v["title"].as_str().map(|t| t.to_string()),
+                score: v["score"].as_f64().unwrap_or(0.0),
+            });
         }
-        (urls, scores)
+        hits
     }
 
-    /// Fetch adjacent chunks (±1) for each top result to build context window.
+    /// Fetch adjacent chunks (±1) for each top result to build context
+    /// windows. Batched: one query for all unique pages, assembled in Rust
+    /// (no N+1 per result).
     async fn expand_chunks(
         &self,
         group: Option<&str>,
         keys: &[(String, i32)],
     ) -> Result<std::collections::HashMap<(String, i32), String>> {
         let mut result = std::collections::HashMap::new();
-        for (url, idx) in keys {
-            let raw = self
-                .run_expansion_query(group, url, idx.saturating_sub(1), idx + 1)
-                .await?;
-            if let Some(text) = Self::join_expansion_rows(raw) {
-                result.insert((url.clone(), *idx), text);
-            }
+        if keys.is_empty() {
+            return Ok(result);
         }
-        Ok(result)
-    }
-
-    async fn run_expansion_query(
-        &self,
-        group: Option<&str>,
-        url: &str,
-        min_idx: i32,
-        max_idx: i32,
-    ) -> Result<Vec<serde_json::Value>> {
-        let sql = if group.is_some() {
-            "SELECT chunk_index, chunk_text FROM chunk
-             WHERE page.url = $url AND `group` = $group
-               AND chunk_index >= $min_idx AND chunk_index <= $max_idx
-             ORDER BY chunk_index"
-                .to_string()
-        } else {
-            "SELECT chunk_index, chunk_text FROM chunk
-             WHERE page.url = $url
-               AND chunk_index >= $min_idx AND chunk_index <= $max_idx
-             ORDER BY chunk_index"
-                .to_string()
+        let urls: Vec<String> = {
+            let mut u: Vec<String> = keys.iter().map(|(url, _)| url.clone()).collect();
+            u.sort();
+            u.dedup();
+            u
         };
-        let mut q = self.query(&sql);
+        let sql = if group.is_some() {
+            "SELECT page.url AS page_url, chunk_index, chunk_text FROM chunk
+             WHERE page.url IN $urls AND `group` = $group ORDER BY chunk_index"
+        } else {
+            "SELECT page.url AS page_url, chunk_index, chunk_text FROM chunk
+             WHERE page.url IN $urls ORDER BY chunk_index"
+        };
+        let mut q = self.query(sql).bind(("urls", urls));
         if let Some(g) = group {
             q = q.bind(("group", g.to_string()));
         }
-        Ok(q.bind(("url", url.to_string()))
-            .bind(("min_idx", min_idx))
-            .bind(("max_idx", max_idx))
-            .await?
-            .take(0)?)
-    }
+        let mut resp = q.await?;
+        let raw: Vec<serde_json::Value> = resp.take(0)?;
 
-    fn join_expansion_rows(raw: Vec<serde_json::Value>) -> Option<String> {
-        let parts: Vec<String> = raw
-            .into_iter()
-            .filter_map(|v| v["chunk_text"].as_str().map(|s| s.to_string()))
-            .collect();
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join("\n\n"))
+        // page_url -> (chunk_index -> text)
+        let mut by_page: std::collections::HashMap<
+            String,
+            std::collections::BTreeMap<i32, String>,
+        > = std::collections::HashMap::new();
+        for v in raw {
+            if let (Some(url), Some(idx), Some(text)) = (
+                v["page_url"].as_str(),
+                v["chunk_index"].as_i64(),
+                v["chunk_text"].as_str(),
+            ) {
+                by_page
+                    .entry(url.to_string())
+                    .or_default()
+                    .insert(idx as i32, text.to_string());
+            }
         }
+
+        for (url, idx) in keys {
+            let Some(chunks) = by_page.get(url) else {
+                continue;
+            };
+            let parts: Vec<&str> = (idx.saturating_sub(1)..=*idx + 1)
+                .filter_map(|i| chunks.get(&i).map(|t| t.as_str()))
+                .collect();
+            if !parts.is_empty() {
+                result.insert((url.clone(), *idx), parts.join("\n\n"));
+            }
+        }
+        Ok(result)
     }
 
     /// Build KNN SQL query using HNSW index.
@@ -860,20 +1016,15 @@ impl DbClient {
     }
 
     /// Build and execute a KNN vector similarity query over chunks using HNSW index.
-    /// If `page_urls` is Some, restricts to chunks from those pages.
+    /// If `page_ids` is Some, restricts to chunks from those pages. Page
+    /// record IDs are carried end-to-end (never URLs as join keys).
     async fn vector_chunk_query(
         &self,
         group: Option<&str>,
         embedding: &[f32],
         limit: usize,
-        page_urls: Option<Vec<String>>,
+        page_ids: Option<Vec<surrealdb::types::RecordId>>,
     ) -> Result<Vec<serde_json::Value>> {
-        let alias = if page_urls.is_some() {
-            "vector_score"
-        } else {
-            "score"
-        };
-
         // EF (search effort) - higher = more accurate but slower
         // 40 is a good default; 17 is fast but may miss results
         let ef = 40;
@@ -882,22 +1033,65 @@ impl DbClient {
         if group.is_some() {
             conditions.push("`group` = $group");
         }
-        if page_urls.is_some() {
-            conditions.push("page.url IN $urls");
+        if page_ids.is_some() {
+            conditions.push("page IN $page_ids");
         }
 
-        let sql = Self::knn_chunk_sql(limit, ef, alias, &conditions);
+        let sql = Self::knn_chunk_sql(limit, ef, "vector_distance", &conditions);
+        // Always carry the page record ID for ID-keyed assembly.
+        let sql = sql.replace(
+            "SELECT page.url AS page_url,",
+            "SELECT page AS page_id, page.url AS page_url,",
+        );
 
         let mut q = self.query(&sql).bind(("embedding", embedding.to_vec()));
         if let Some(g) = group {
             q = q.bind(("group", g.to_string()));
         }
-        if let Some(urls) = page_urls {
-            q = q.bind(("urls", urls));
+        if let Some(ids) = page_ids {
+            q = q.bind(("page_ids", ids));
         }
         let mut response = q.await?;
         let raw: Vec<serde_json::Value> = response.take(0)?;
         Ok(raw)
+    }
+
+    /// Exact cosine distance over a bounded candidate set (no HNSW) — the
+    /// adaptive alternative when the BM25 pool is small.
+    async fn exact_cosine_chunks(
+        &self,
+        group: Option<&str>,
+        embedding: &[f32],
+        page_ids: Option<Vec<surrealdb::types::RecordId>>,
+        limit: usize,
+    ) -> Result<Vec<serde_json::Value>> {
+        let mut conditions = Vec::new();
+        if group.is_some() {
+            conditions.push("`group` = $group");
+        }
+        if page_ids.is_some() {
+            conditions.push("page IN $page_ids");
+        }
+        let cond = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", conditions.join(" AND "))
+        };
+        let sql = format!(
+            "SELECT page AS page_id, page.url AS page_url, page.title AS page_title,              chunk_text, heading_path, chunk_index,              vector::distance::cosine(embedding, $embedding) AS vector_distance              FROM chunk{cond} ORDER BY vector_distance ASC LIMIT $limit"
+        );
+        let mut q = self
+            .query(&sql)
+            .bind(("embedding", embedding.to_vec()))
+            .bind(("limit", limit));
+        if let Some(g) = group {
+            q = q.bind(("group", g.to_string()));
+        }
+        if let Some(ids) = page_ids {
+            q = q.bind(("page_ids", ids));
+        }
+        let mut response = q.await?;
+        Ok(response.take(0)?)
     }
 
     /// Ensure the HNSW vector index matches the expected dimension.
