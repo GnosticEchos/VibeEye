@@ -227,6 +227,12 @@ engine; one capture implementation.
 
 ---
 
+- [ ] **6.9** Huge-page handling: web-scraping.dev/huge-page (~50MB DOM) fails with
+      `extract_html timed out (JS callback never fired)` after ~21s (observed
+      2026-11-13). Servo's JS-callback HTML serialization doesn't scale to huge
+      DOMs. Options: size-proportional eval timeout, chunked DOM serialization,
+      or static-HTML fallback when rendered extraction stalls (pairs with 6.1).
+
 ## Phase 7 — Retrieval quality
 
 - [ ] **7.1** Carry page `RecordId` through the whole hybrid pipeline (BM25 → KNN
