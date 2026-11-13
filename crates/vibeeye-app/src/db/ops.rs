@@ -972,6 +972,50 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn test_reset_group_clears_observability_tables() -> Result<()> {
+        let db = DbClient::connect_mem().await?;
+        db.use_ns_db("test", &crate::db::unique_test_db()).await?;
+        db.bootstrap().await?;
+
+        let job = db.begin_crawl_job("blog", "https://a.com").await?;
+        let results = vec![crate::output::CrawlResult {
+            url: "https://a.com/x".to_string(),
+            depth: 0,
+            content: "content here".to_string(),
+            format: "markdown".to_string(),
+            title: None,
+            links_found: 0,
+            error: Some("boom".to_string()),
+            http_status: Some(500),
+            local_storage: None,
+            meta: None,
+            links: vec![],
+        }];
+        db.upsert_crawl_urls("blog", Some(&job), &results, &Default::default())
+            .await?;
+
+        async fn table_count(db: &DbClient, table: &str) -> u64 {
+            let sql = format!("SELECT count() FROM {table} GROUP ALL");
+            let mut resp = db.query(sql).await.unwrap();
+            let rows: Vec<serde_json::Value> = resp.take(0).unwrap();
+            rows[0]["count"].as_u64().unwrap_or(0)
+        }
+        assert_eq!(table_count(&db, "crawl_url").await, 1);
+        assert_eq!(table_count(&db, "crawl_job").await, 1);
+
+        db.reset_group("blog").await?;
+
+        for table in ["page", "chunk", "discovered", "crawl_url", "crawl_job"] {
+            assert_eq!(
+                table_count(&db, table).await,
+                0,
+                "{table} must be empty after reset"
+            );
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "embeddings")]
     fn make_chunk(
         page: &surrealdb::types::RecordId,

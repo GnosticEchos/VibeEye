@@ -72,6 +72,8 @@ impl DbClient {
                  DELETE (SELECT id FROM page WHERE `group` = $group);
                  DELETE (SELECT id FROM discovered WHERE `group` = $group);
                  DELETE (SELECT id FROM chunk WHERE `group` = $group);
+                 DELETE (SELECT id FROM crawl_url WHERE `group` = $group);
+                 DELETE (SELECT id FROM crawl_job WHERE `group` = $group);
                  COMMIT;",
             )
             .bind(("group", group.to_string()))
@@ -88,6 +90,8 @@ impl DbClient {
             "REMOVE TABLE IF EXISTS page",
             "REMOVE TABLE IF EXISTS discovered",
             "REMOVE TABLE IF EXISTS chunk",
+            "REMOVE TABLE IF EXISTS crawl_url",
+            "REMOVE TABLE IF EXISTS crawl_job",
             "DELETE db_metadata",
         ] {
             let response = self.inner.query(stmt).await?;
