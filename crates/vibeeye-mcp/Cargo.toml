@@ -17,8 +17,7 @@ vibeeye-core = { workspace = true }
 vibeeye-app = { workspace = true }
 
 # MCP SDK
-rust-mcp-sdk = { workspace = true }
-rust-mcp-schema = { workspace = true }
+rmcp = { workspace = true }
 
 # Async runtime
 tokio = { workspace = true }

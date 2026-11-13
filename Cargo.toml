@@ -32,9 +32,10 @@ url = "2.5"
 dpi = "0.1"
 rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
 
-# MCP SDK
-rust-mcp-sdk = { version = "2.0.0", features = ["server", "stdio", "macros"] }
-rust-mcp-schema = "2.0.0"
+# MCP SDK (official): dual-protocol (2025-xx initialize + 2026-07-28
+# per-request _meta) with auto-negotiation. Replaces rust-mcp-sdk 2.0, which
+# is 2026-07-28-only and cannot handshake with 2025-era clients.
+rmcp = { version = "3.10", default-features = false, features = ["server", "macros", "transport-io"] }
 
 # Error handling
 thiserror = "2.0.21"

@@ -27,8 +27,6 @@ dpi = { workspace = true }
 rustls = { workspace = true }
 
 # MCP SDK
-rust-mcp-sdk = { workspace = true }
-rust-mcp-schema = { workspace = true }
 
 # Error handling
 thiserror = { workspace = true }
