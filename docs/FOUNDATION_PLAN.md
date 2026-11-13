@@ -123,6 +123,14 @@ insert is impossible; failed URLs are queryable with error, status, depth, backe
 
 ## Phase 4 — Public contract correctness
 
+- [ ] **4.0** Migrate vibeeye-mcp from rust-mcp-sdk 2.0 to official `rmcp`.
+      Rationale (validated 2026-11-13): rust-mcp-sdk 2.0 hard-pins protocol
+      2026-07-28 (no legacy `initialize` handshake; interim shim committed in
+      f8e1bf8). rmcp implements 2026-07-28 with full 2025-xx compatibility and
+      auto-negotiation. Also unlocks: Tasks (SEP-2663) for bounded crawl-as-task
+      instead of blanket `needs_cli` refusal, elicitation for destructive-op
+      confirmation, `#[tool_router]` macros replacing hand-rolled registry glue.
+      Do 4.0 FIRST — 4.1–4.4 are rewrites on top of whichever SDK survives.
 - [ ] **4.1** MCP `call_crawl` suggestion built from a shared command spec, validated
       with `Cli::try_parse_from`; include `--surrealdb`, depth/page limits; escape
       quotes; don't suggest `--embed` without persistence. (`vibeeye-mcp/handler.rs:243-267`)
