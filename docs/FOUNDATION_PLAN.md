@@ -131,6 +131,14 @@ insert is impossible; failed URLs are queryable with error, status, depth, backe
       instead of blanket `needs_cli` refusal, elicitation for destructive-op
       confirmation, `#[tool_router]` macros replacing hand-rolled registry glue.
       Do 4.0 FIRST — 4.1–4.4 are rewrites on top of whichever SDK survives.
+      Options considered (per rust-mcp-sdk v1→v2 migration guide):
+      1. rmcp — dual-protocol, official, SEP-2663 tasks (RECOMMENDED).
+      2. rust-mcp-sdk 1.x LTS (`release-1.x`, 2025-11-25) — low effort (revert
+         f98b7f0-era API changes), but legacy-only protocol line, no tasks.
+      3. Stay on 2.0 — REJECTED: the initialize shim alone is insufficient;
+         2025-era clients omit the 2026-required per-request `_meta`, so
+         tools/list and tools/call also fall through to CustomRequest. A full
+         legacy dispatch shim is throwaway work.
 - [ ] **4.1** MCP `call_crawl` suggestion built from a shared command spec, validated
       with `Cli::try_parse_from`; include `--surrealdb`, depth/page limits; escape
       quotes; don't suggest `--embed` without persistence. (`vibeeye-mcp/handler.rs:243-267`)
