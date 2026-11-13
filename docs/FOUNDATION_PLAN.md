@@ -195,6 +195,12 @@ engine; one capture implementation.
 
 ---
 
+- [ ] **5.9** Fix inaccurate `http_status` capture: soft-404 pages (real HTTP 404,
+      "Page not found" title) are recorded as 200 in crawl_url (observed on
+      book.servo.org 2026-11-13). Determine whether Reqwest prefetch or the Servo
+      load event misreports; validator title-check currently masks the bad data.
+      Regression test: 404 page records http_status=404 AND fails validation.
+
 ## Phase 6 — Crawl coverage and engine strategy
 
 - [ ] **6.1** Static fallback for empty rendered roots: compare static vs rendered
