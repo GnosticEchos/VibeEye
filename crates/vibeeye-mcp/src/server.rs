@@ -60,16 +60,6 @@ impl VibeEyeMcp {
 
 #[tool_router]
 impl VibeEyeMcp {
-    /// Navigate to a URL and load the page
-    #[tool(name = "browser_navigate")]
-    async fn browser_navigate(
-        &self,
-        Parameters(args): Parameters<BrowserNavigateParams>,
-    ) -> Result<CallToolResult, McpError> {
-        self.run_browser_tool("browser_navigate", args.into_map())
-            .await
-    }
-
     /// Return the current page URL, title, and body text
     #[tool(name = "browser_snapshot")]
     async fn browser_snapshot(

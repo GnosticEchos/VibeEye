@@ -17,7 +17,6 @@ impl Default for ToolRegistry {
         #[cfg(feature = "servo")]
         {
             let mut registry = registry;
-            registry.register_tool(crate::tools::BrowseTool);
             registry.register_tool(crate::tools::SnapshotTool);
             registry.register_tool(crate::tools::ExtractTool);
             registry

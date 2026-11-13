@@ -4,21 +4,6 @@ use crate::discovery::TypedTool;
 use crate::tools::*;
 
 #[tokio::test]
-async fn test_browse_tool_execute() {
-    let tool = BrowseTool;
-    let input = BrowseInput {
-        url: "https://example.com".to_string(),
-    };
-
-    let result = TypedTool::execute(&tool, input).await;
-    assert!(result.is_ok());
-
-    let output = result.unwrap();
-    assert!(output.success);
-    assert_eq!(output.current_url, "https://example.com");
-}
-
-#[tokio::test]
 async fn test_snapshot_tool_execute() {
     let tool = SnapshotTool;
     let input = SnapshotInput {

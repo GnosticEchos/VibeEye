@@ -29,7 +29,6 @@ pub use discovery::{Tool, ToolAdapter, TypedTool};
 pub use error::{Error, Result};
 pub use tool_registry::ToolRegistry;
 #[cfg(feature = "servo")]
-pub use tools::{BrowseInput, BrowseOutput, BrowseTool};
 #[cfg(feature = "servo")]
 pub use tools::{ExtractInput, ExtractOutput, ExtractTool};
 #[cfg(feature = "servo")]

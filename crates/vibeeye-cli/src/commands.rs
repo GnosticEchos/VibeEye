@@ -9,9 +9,7 @@ use std::sync::Arc;
 use vibeeye_app::TypedTool;
 use vibeeye_app::config::CrawlConfig;
 use vibeeye_app::crawl::{self, CrawlOptions};
-use vibeeye_app::tools::{
-    BrowseInput, BrowseTool, ExtractInput, ExtractTool, SnapshotInput, SnapshotTool,
-};
+use vibeeye_app::tools::{ExtractInput, ExtractTool, SnapshotInput, SnapshotTool};
 use vibeeye_core::ContentFormat;
 
 use crate::cli::Commands;
@@ -39,7 +37,6 @@ fn db_url() -> String {
 /// Run the selected command
 pub async fn run(command: Commands) -> Result<()> {
     match command {
-        Commands::Navigate { url } => navigate(url).await,
         Commands::Snapshot { url } => snapshot(url).await,
         Commands::Extract { url, format } => extract(url, format).await,
         other => handle_complex_command(other).await,
@@ -128,15 +125,6 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
         Commands::Export { target, group } => export_command(target, group).await,
         _ => unreachable!("simple commands should be handled in run()"),
     }
-}
-
-async fn navigate(url: String) -> Result<()> {
-    tracing::debug!(%url, "navigate command");
-    let tool = BrowseTool;
-    let input = BrowseInput { url };
-    let output = TypedTool::execute(&tool, input).await?;
-    tracing::debug!(title = ?output.title, "navigate complete");
-    print_json(&output)
 }
 
 async fn snapshot(url: String) -> Result<()> {

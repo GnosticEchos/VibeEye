@@ -39,12 +39,6 @@ impl<T: Serialize> IntoMap for T {
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct BrowserNavigateParams {
-    /// URL to navigate to
-    pub url: String,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct BrowserSnapshotParams {
     /// URL to capture (if not already navigated)
     pub url: String,

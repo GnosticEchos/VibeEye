@@ -49,7 +49,6 @@ fn cli_help_tree_matches_tool_registry() {
 
     // --- Name mapping: CLI → App ---
     let mapping = [
-        ("navigate", "browser_navigate"),
         ("snapshot", "browser_snapshot"),
         ("extract", "browser_extract"),
     ];

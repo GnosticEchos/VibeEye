@@ -3,28 +3,12 @@
 //! Verifies that the shared tools (Browse, Snapshot, Extract) execute
 //! correctly through the stub backend (no Servo required).
 
-use vibeeye_app::{
-    BrowseInput, BrowseTool, ExtractInput, ExtractTool, SnapshotInput, SnapshotTool, TypedTool,
-};
+use vibeeye_app::{ExtractInput, ExtractTool, SnapshotInput, SnapshotTool, TypedTool};
 
 fn setup_test_env() {
     // SAFETY: set_var in tests is safe because no other threads read
     // this env var concurrently during test execution.
     unsafe { std::env::set_var("VIBEYE_TEST_STUB", "1") };
-}
-
-#[tokio::test]
-async fn test_browse_navigate_roundtrip() {
-    setup_test_env();
-    let tool = BrowseTool;
-    let input = BrowseInput {
-        url: "https://example.com".to_string(),
-    };
-    let output = TypedTool::execute(&tool, input).await.unwrap();
-
-    assert_eq!(output.current_url, "https://example.com");
-    assert!(output.title.is_some());
-    assert!(!output.title.as_ref().unwrap().is_empty());
 }
 
 #[tokio::test]

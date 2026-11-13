@@ -22,12 +22,6 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Navigate to a URL
-    Navigate {
-        /// URL to navigate to
-        url: String,
-    },
-
     /// Capture a page snapshot (URL, title, body, HTML)
     Snapshot {
         /// URL to capture
