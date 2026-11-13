@@ -906,12 +906,12 @@ impl DbClient {
         limit: usize,
     ) -> Result<Vec<serde_json::Value>> {
         let sql = if group.is_some() {
-            "SELECT id, url, search::score(0) AS score
+            "SELECT id, url, title, search::score(0) AS score
              FROM page WHERE `group` = $group AND content @@ $query
              ORDER BY score DESC LIMIT $limit"
                 .to_string()
         } else {
-            "SELECT id, url, search::score(0) AS score
+            "SELECT id, url, title, search::score(0) AS score
              FROM page WHERE content @@ $query
              ORDER BY score DESC LIMIT $limit"
                 .to_string()
