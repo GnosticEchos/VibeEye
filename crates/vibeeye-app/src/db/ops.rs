@@ -973,6 +973,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_reset_all_leaves_clean_slate() -> Result<()> {
+        let db = DbClient::connect_mem().await?;
+        db.use_ns_db("test", &crate::db::unique_test_db()).await?;
+        db.bootstrap().await?;
+        db.ensure_embeddings_index(4).await?;
+
+        db.reset_all().await?;
+
+        let mut resp = db.query("INFO FOR DB").await?;
+        let info: Vec<serde_json::Value> = resp.take(0)?;
+        let info = &info[0];
+        assert_eq!(info["tables"], serde_json::json!({}));
+        assert_eq!(info["analyzers"], serde_json::json!({}));
+
+        // Bootstrap recovers a working schema from the clean slate.
+        db.bootstrap().await?;
+        let groups = db.list_groups().await?;
+        assert!(groups.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_reset_group_clears_observability_tables() -> Result<()> {
         let db = DbClient::connect_mem().await?;
         db.use_ns_db("test", &crate::db::unique_test_db()).await?;

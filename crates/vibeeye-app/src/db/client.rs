@@ -86,13 +86,17 @@ impl DbClient {
     pub async fn reset_all(&self) -> Result<()> {
         // DDL statements cannot run inside a transaction; each is checked
         // individually so failures surface instead of being silently ignored.
+        // Indexes and analyzers are removed before their tables: tearing down
+        // a table with a live HNSW index pays per-row index maintenance.
         for stmt in [
+            "REMOVE INDEX IF EXISTS hnsw_chunk_embedding ON chunk",
             "REMOVE TABLE IF EXISTS page",
             "REMOVE TABLE IF EXISTS discovered",
             "REMOVE TABLE IF EXISTS chunk",
             "REMOVE TABLE IF EXISTS crawl_url",
             "REMOVE TABLE IF EXISTS crawl_job",
-            "DELETE db_metadata",
+            "REMOVE TABLE IF EXISTS db_metadata",
+            "REMOVE ANALYZER IF EXISTS doc_analyzer",
         ] {
             let response = self.inner.query(stmt).await?;
             response.check()?;
