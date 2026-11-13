@@ -18,17 +18,24 @@ pub struct PageCapture {
     pub local_storage: Option<HashMap<String, String>>,
 }
 
-/// Outcome of the lightweight HTTP probe: final URL after redirects plus the
-/// authoritative HTTP status from the network layer.
+/// Outcome of the lightweight HTTP probe: final URL after redirects, the
+/// authoritative HTTP status, and the static HTML body (capped — huge
+/// bodies are skipped).
 pub(crate) struct UrlMetadata {
     pub final_url: String,
     pub status: u16,
+    pub static_html: Option<String>,
 }
 
-/// Lightweight HTTP GET that follows redirects and reports the final URL and
-/// real HTTP status. Compensates for Servo headless mode not updating
-/// `window.location.href` after server-side redirects, and for Servo's
-/// `responseStatus` being unreliable (previously fabricated as 200).
+/// Bodies larger than this are not retained by the probe.
+const MAX_PROBE_BODY: u64 = 8 * 1024 * 1024;
+
+/// Lightweight HTTP GET that follows redirects and reports the final URL,
+/// real HTTP status, and static HTML body. Compensates for Servo headless
+/// mode not updating `window.location.href` after server-side redirects, and
+/// for Servo's `responseStatus` being unreliable (previously fabricated as
+/// 200). The retained body enables the static fallback when Servo renders an
+/// empty root (6.1).
 pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(10))
@@ -36,7 +43,12 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
         .build()
         .ok()?;
     let response = client.get(url).send().await.ok()?;
+    let status = response.status().as_u16();
     let final_url = response.url().to_string();
+    let static_html = match response.content_length() {
+        Some(len) if len > MAX_PROBE_BODY => None,
+        _ => response.text().await.ok(),
+    };
     // Preserve the caller's URL string when nothing actually changed
     // (Url::parse normalizes "https://example.com" to ".../").
     let unchanged =
@@ -47,7 +59,8 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
         } else {
             final_url
         },
-        status: response.status().as_u16(),
+        status,
+        static_html,
     })
 }
 
@@ -128,6 +141,15 @@ pub async fn capture_page(
         html = settle_and_recapture(session, opts.settle_ms).await?;
     }
 
+    // Static fallback (6.1): Servo sometimes renders an empty root for SPAs
+    // (0 anchors where static HTML has many). Trust the probe body instead.
+    if let Some(static_html) = metadata.and_then(|m| m.static_html)
+        && rendered_looks_empty(&html, &static_html)
+    {
+        tracing::info!(%url, "rendered DOM empty; using static HTML fallback");
+        html = static_html;
+    }
+
     let title = crate::extraction::extract_title(&html);
     let current_url = session.current_url().unwrap_or(&resolved_url).to_string();
 
@@ -159,6 +181,32 @@ pub async fn capture_page(
         http_status,
         local_storage,
     })
+}
+
+/// True when the rendered DOM looks empty (no anchors) while the static
+/// HTML is link-rich — the signature of a SPA root Servo failed to render.
+#[cfg(feature = "servo")]
+fn rendered_looks_empty(rendered: &str, static_html: &str) -> bool {
+    let rendered_anchors = rendered.matches("<a ").count();
+    let static_anchors = static_html.matches("<a ").count();
+    rendered_anchors == 0 && static_anchors > 5
+}
+
+#[cfg(all(test, feature = "servo"))]
+mod tests {
+    #[test]
+    fn test_rendered_looks_empty() {
+        let static_html = format!("<html>{}</html>", "<a href='/x'>l</a>".repeat(10));
+        assert!(super::rendered_looks_empty(
+            "<html><div id=root></div></html>",
+            &static_html
+        ));
+        assert!(!super::rendered_looks_empty(&static_html, &static_html));
+        assert!(!super::rendered_looks_empty(
+            "<html><a href='/x'>l</a></html>",
+            &static_html
+        ));
+    }
 }
 
 /// Scroll-settle loop for SPA content: scroll until the document height

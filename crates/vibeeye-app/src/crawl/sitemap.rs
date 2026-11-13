@@ -1,14 +1,20 @@
-//! Sitemap.xml fetcher and parser.
+//! Sitemap.xml fetcher and parser (recursive: sitemap indexes are followed).
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
+use std::collections::HashSet;
 use std::time::Duration;
 
-/// Fetch and parse a sitemap.xml, returning the list of `<loc>` URLs.
-/// Uses the provided base_url to construct the sitemap URL.
+/// Maximum sitemap documents fetched per call (index + children).
+const MAX_SITEMAP_DOCS: usize = 51;
+
+/// Fetch and parse a sitemap.xml, returning the list of page `<loc>` URLs.
+/// Sitemap indexes (`<sitemapindex>`) are followed one level deep (children
+/// may themselves be urlsets). Uses the provided base_url to construct the
+/// sitemap URL.
 pub async fn fetch_sitemap(base_url: &str) -> Vec<String> {
     // Construct sitemap URL from the base URL (e.g., https://example.com/docs → https://example.com/docs/sitemap.xml)
-    let sitemap_url = format!("{}/sitemap.xml", base_url.trim_end_matches('/'));
+    let start = format!("{}/sitemap.xml", base_url.trim_end_matches('/'));
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -20,80 +26,70 @@ pub async fn fetch_sitemap(base_url: &str) -> Vec<String> {
         }
     };
 
-    let body = match client.get(&sitemap_url).send().await {
-        Ok(resp) if resp.status().is_success() => match resp.text().await {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::debug!(error = %e, sitemap_url, "failed to read sitemap response");
-                return Vec::new();
-            }
-        },
-        Ok(resp) => {
-            tracing::debug!(
-                status = resp.status().as_u16(),
-                sitemap_url,
-                "sitemap not found"
-            );
-            return Vec::new();
-        }
-        Err(e) => {
-            tracing::debug!(error = %e, sitemap_url, "failed to fetch sitemap");
-            return Vec::new();
-        }
-    };
+    let mut pages = Vec::new();
+    let mut pending = vec![start];
+    let mut seen = HashSet::new();
 
-    parse_sitemap(&body)
+    while let Some(url) = pending.pop() {
+        if !seen.insert(url.clone()) || seen.len() > MAX_SITEMAP_DOCS {
+            break;
+        }
+        let body = match client.get(&url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.text().await {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::debug!(error = %e, url, "failed to read sitemap response");
+                    continue;
+                }
+            },
+            Ok(resp) => {
+                tracing::debug!(status = resp.status().as_u16(), url, "sitemap not found");
+                continue;
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, url, "failed to fetch sitemap");
+                continue;
+            }
+        };
+        let (mut page_urls, children) = parse_sitemap(&body);
+        pages.append(&mut page_urls);
+        pending.extend(children);
+    }
+
+    pages
 }
 
-/// Parse sitemap XML text, extracting all `<loc>` values.
-fn parse_sitemap(xml: &str) -> Vec<String> {
+/// Parse sitemap XML text, returning (page URLs, child sitemap URLs).
+fn parse_sitemap(xml: &str) -> (Vec<String>, Vec<String>) {
     let mut reader = Reader::from_str(xml);
-    let mut urls = Vec::new();
+    let mut pages = Vec::new();
+    let mut children = Vec::new();
     let mut buf = Vec::new();
     let mut in_loc = false;
+    let mut is_index = false;
 
     while let Ok(event) = reader.read_event_into(&mut buf) {
-        if handle_event(event, &mut in_loc, &mut urls) {
-            break;
+        match &event {
+            Event::Eof => break,
+            Event::Start(e) if e.name().0 == "sitemapindex" => is_index = true,
+            Event::Start(e) if e.name().0 == "loc" => in_loc = true,
+            Event::End(e) if e.name().0 == "loc" => in_loc = false,
+            Event::Text(e) if in_loc => {
+                let url = e.trim();
+                if !url.is_empty() {
+                    if is_index {
+                        children.push(url.to_string());
+                    } else {
+                        pages.push(url.to_string());
+                    }
+                }
+            }
+            _ => {}
         }
         buf.clear();
     }
 
-    urls
-}
-
-fn handle_event(event: Event, in_loc: &mut bool, urls: &mut Vec<String>) -> bool {
-    if let Event::Eof = event {
-        return true;
-    }
-
-    if is_start_tag(&event, "loc") {
-        *in_loc = true;
-    } else if is_end_tag(&event, "loc") {
-        *in_loc = false;
-    } else if let Event::Text(e) = event {
-        try_extract_url(&e, *in_loc, urls);
-    }
-
-    false
-}
-
-fn try_extract_url(text: &str, in_loc: bool, urls: &mut Vec<String>) {
-    if !in_loc {
-        return;
-    }
-    let url = text.trim().to_string();
-    if !url.is_empty() {
-        urls.push(url);
-    }
-}
-
-fn is_start_tag(event: &Event, name: &str) -> bool {
-    matches!(event, Event::Start(e) if e.name().0 == name)
-}
-
-fn is_end_tag(event: &Event, name: &str) -> bool {
-    matches!(event, Event::End(e) if e.name().0 == name)
+    (pages, children)
 }
 
 #[cfg(test)]
@@ -113,15 +109,31 @@ mod tests {
   </url>
 </urlset>"#;
 
-        let urls = parse_sitemap(xml);
-        assert_eq!(urls.len(), 2);
-        assert_eq!(urls[0], "https://example.com/page1");
-        assert_eq!(urls[1], "https://example.com/page2");
+        let (pages, children) = parse_sitemap(xml);
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0], "https://example.com/page1");
+        assert_eq!(pages[1], "https://example.com/page2");
+        assert!(children.is_empty());
     }
 
     #[test]
     fn test_parse_sitemap_empty() {
-        let urls = parse_sitemap("<urlset></urlset>");
-        assert!(urls.is_empty());
+        let (pages, children) = parse_sitemap("<urlset></urlset>");
+        assert!(pages.is_empty());
+        assert!(children.is_empty());
+    }
+
+    #[test]
+    fn test_parse_sitemap_index() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap><loc>https://example.com/sitemap-1.xml</loc></sitemap>
+  <sitemap><loc>https://example.com/sitemap-2.xml</loc></sitemap>
+</sitemapindex>"#;
+
+        let (pages, children) = parse_sitemap(xml);
+        assert!(pages.is_empty());
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0], "https://example.com/sitemap-1.xml");
     }
 }
