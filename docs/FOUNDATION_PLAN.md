@@ -168,6 +168,11 @@ config mistakes fail fast with clear errors.
       `batch::do_fetch`, `navigate_and_capture`) into one `capture_page(session, url,
       CaptureOptions)`; policy stays in callers. Document intentional crawl-vs-batch
       policy differences.
+      - **Command surface decision (2026-11-13):** keep `snapshot` + `extract` as the
+        two fidelity tiers (raw rendered DOM + localStorage vs cleaned content);
+        **fold `navigate` into `snapshot`** — its only unique value (final URL after
+        redirects) is already in `PageCapture`. After consolidation, both commands
+        are ~10-line policy wrappers over `capture_page`.
 
 **Exit criteria:** idle MCP server consumes ~0 CPU; long crawls restart an unhealthy
 engine; one capture implementation.
