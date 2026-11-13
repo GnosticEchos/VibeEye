@@ -3,8 +3,8 @@ use rust_mcp_sdk::{
     McpServer, RequestContext,
     mcp_server::ServerHandler,
     schema::{
-        CallToolRequestParams, CallToolResult, ListToolsResult, PaginatedRequestParams, RpcError,
-        TextContent, schema_utils::CallToolError,
+        CallToolRequestParams, CallToolResult, CustomRequest, GenericResult, ListToolsResult,
+        PaginatedRequestParams, RpcError, TextContent, schema_utils::CallToolError,
     },
 };
 use std::sync::Arc;
@@ -45,6 +45,44 @@ impl VibeEyeMcpHandler {
 
 #[async_trait]
 impl ServerHandler for VibeEyeMcpHandler {
+    /// Legacy handshake shim: rust-mcp-sdk 2.0 targets the 2026-07-28
+    /// protocol, which removed `initialize`. Clients speaking 2025-xx still
+    /// send it, and the SDK routes it here as a custom request. Answer with a
+    /// standard InitializeResult so 2025-era clients can connect.
+    async fn handle_custom_request(
+        &self,
+        request: CustomRequest,
+        _context: &RequestContext,
+        _runtime: Arc<dyn McpServer>,
+    ) -> std::result::Result<GenericResult, RpcError> {
+        if request.method == "initialize" {
+            let client_version = request
+                .params
+                .as_ref()
+                .and_then(|p| p.get("protocolVersion"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("2025-06-18");
+            let result = serde_json::json!({
+                "protocolVersion": client_version,
+                "capabilities": { "tools": {} },
+                "serverInfo": {
+                    "name": "vibeeye-mcp",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+            });
+            let extra = result.as_object().cloned();
+            return Ok(GenericResult {
+                meta: None,
+                result_type: "complete".to_string(),
+                extra,
+            });
+        }
+        Err(RpcError::method_not_found().with_message(format!(
+            "No handler is implemented for '{}'.",
+            request.method
+        )))
+    }
+
     async fn handle_list_tools_request(
         &self,
         _params: Option<PaginatedRequestParams>,

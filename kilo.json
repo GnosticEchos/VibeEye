@@ -1,0 +1,11 @@
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "mcp": {
+    "vibeeye": {
+      "type": "local",
+      "command": ["/home/james/Projects/VibeEye/target/release/vibeeye-mcp"],
+      "enabled": true,
+      "timeout": 60000
+    }
+  }
+}
