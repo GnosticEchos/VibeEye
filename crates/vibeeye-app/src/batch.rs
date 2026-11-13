@@ -7,8 +7,7 @@ use crate::crawl::{CrawlResult, extract_and_build};
 use crate::tools::common::PageCapture;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Semaphore;
-use tracing::{info, warn};
+use tracing::info;
 use vibeeye_core::ContentFormat;
 
 /// Options that drive a batch fetch job.
@@ -18,33 +17,25 @@ pub struct BatchOptions {
     pub format: ContentFormat,
     pub timeout_secs: u64,
     pub settle_ms: u64,
-    pub concurrency: usize,
     pub outputs: Vec<Arc<dyn CrawlOutput>>,
 }
 
 /// Fetch and process every URL in `opts.urls` without discovering or following links.
 ///
-/// Each URL is fetched with the same concurrency and timeout semantics as the crawler,
-/// but there is no BFS queue, no depth limit, and no `same_origin` filtering.
+/// Fetching is sequential: a single process-wide Servo engine serves one
+/// page at a time. There is no BFS queue, no depth limit, and no
+/// `same_origin` filtering.
 pub async fn run(opts: BatchOptions) -> Result<()> {
-    let semaphore = Arc::new(Semaphore::new(opts.concurrency.max(1)));
     let mut results: Vec<CrawlResult> = Vec::new();
     let mut total_success = 0usize;
     let mut total_error = 0usize;
 
-    let mut session = BrowserSession::new().map_err(|e| crate::Error::Browser(e.to_string()))?;
+    let mut session = BrowserSession::queued()
+        .await
+        .map_err(|e| crate::Error::Browser(e.to_string()))?;
 
     for (idx, url) in opts.urls.iter().enumerate() {
-        let permit = match semaphore.clone().acquire_owned().await {
-            Ok(p) => p,
-            Err(_) => {
-                warn!("semaphore closed unexpectedly, stopping batch");
-                break;
-            }
-        };
-
         let result = fetch_one(url, &mut session, &opts).await;
-        drop(permit);
 
         if result.error.is_some() {
             total_error += 1;
@@ -84,7 +75,12 @@ pub async fn run(opts: BatchOptions) -> Result<()> {
 async fn fetch_one(url: &str, session: &mut BrowserSession, opts: &BatchOptions) -> CrawlResult {
     let capture = match tokio::time::timeout(
         Duration::from_secs(opts.timeout_secs),
-        do_fetch(url, session, opts.settle_ms),
+        do_fetch(
+            url,
+            session,
+            opts.settle_ms,
+            Duration::from_secs(opts.timeout_secs),
+        ),
     )
     .await
     {
@@ -104,7 +100,12 @@ async fn fetch_one(url: &str, session: &mut BrowserSession, opts: &BatchOptions)
     extract_and_build(url, 0, capture, opts.format, None)
 }
 
-async fn do_fetch(url: &str, session: &mut BrowserSession, settle_ms: u64) -> Result<PageCapture> {
+async fn do_fetch(
+    url: &str,
+    session: &mut BrowserSession,
+    settle_ms: u64,
+    load_timeout: Duration,
+) -> Result<PageCapture> {
     // Batch policy: same capture mechanism as crawl (tools::common), with
     // redirect resolution and localStorage snapshot. Batch previously skipped
     // the HTTP probe; it now gets the real HTTP status too.
@@ -114,6 +115,7 @@ async fn do_fetch(url: &str, session: &mut BrowserSession, settle_ms: u64) -> Re
         crate::tools::common::CaptureOptions {
             settle_ms,
             capture_local_storage: true,
+            load_timeout: Some(load_timeout),
         },
     )
     .await

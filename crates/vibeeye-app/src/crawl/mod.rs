@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use url::Url;
 use vibeeye_core::ContentFormat;
 
@@ -38,7 +38,6 @@ pub struct CrawlOptions {
     pub format: ContentFormat,
     pub respect_robots: bool,
     pub requests_per_second: f64,
-    pub concurrency: usize,
     pub same_origin: bool,
     pub timeout_secs: u64,
     pub use_sitemap: bool,
@@ -64,14 +63,15 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
     // new origin's robots.txt is fetched lazily and cached.
     let mut robots_cache: HashMap<String, robots::RobotsTxt> = HashMap::new();
     robots_cache.insert(origin.clone(), load_robots(&opts, &origin).await);
-    let semaphore = Arc::new(Semaphore::new(opts.concurrency.max(1)));
     let mut host_last_request: HashMap<String, Instant> = HashMap::new();
     let mut results: Vec<CrawlResult> = Vec::new();
     let mut total_crawled = 0usize;
     let mut total_successful = 0usize;
     let mut total_errors = 0usize;
 
-    let mut session = BrowserSession::new().map_err(|e| crate::Error::Browser(e.to_string()))?;
+    let mut session = BrowserSession::queued()
+        .await
+        .map_err(|e| crate::Error::Browser(e.to_string()))?;
 
     for output in &opts.outputs {
         output.begin_job(&opts.url).await?;
@@ -98,7 +98,10 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             continue;
         }
 
-        let permit = acquire_permit(semaphore.clone()).await?;
+        if total_crawled > 0 && total_crawled.is_multiple_of(25) {
+            session.restart_if_unhealthy().await?;
+        }
+
         apply_rate_limit(&url, &opts, &mut host_last_request).await;
 
         let result = crawl_one_page(
@@ -111,7 +114,6 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             &mut session,
         )
         .await;
-        drop(permit);
         total_crawled += 1;
         if result.error.is_some() {
             total_errors += 1;
@@ -285,16 +287,6 @@ fn robots_blocks(robots: &robots::RobotsTxt, url: &str) -> bool {
     !allowed
 }
 
-async fn acquire_permit(semaphore: Arc<Semaphore>) -> Result<tokio::sync::OwnedSemaphorePermit> {
-    match semaphore.acquire_owned().await {
-        Ok(p) => Ok(p),
-        Err(_) => {
-            warn!("semaphore closed unexpectedly, stopping crawl");
-            Err(crate::Error::InvalidInput("semaphore closed".into()))
-        }
-    }
-}
-
 async fn apply_rate_limit(
     url: &str,
     opts: &CrawlOptions,
@@ -319,7 +311,12 @@ async fn fetch_with_session(
 ) -> Result<PageCapture> {
     let result = tokio::time::timeout(
         Duration::from_secs(opts.timeout_secs),
-        do_fetch(url, session, opts.settle_ms),
+        do_fetch(
+            url,
+            session,
+            opts.settle_ms,
+            Duration::from_secs(opts.timeout_secs),
+        ),
     )
     .await;
 
@@ -330,7 +327,12 @@ async fn fetch_with_session(
     }
 }
 
-async fn do_fetch(url: &str, session: &mut BrowserSession, settle_ms: u64) -> Result<PageCapture> {
+async fn do_fetch(
+    url: &str,
+    session: &mut BrowserSession,
+    settle_ms: u64,
+    load_timeout: Duration,
+) -> Result<PageCapture> {
     // Crawl policy: settle with the crawl's configured time and snapshot
     // localStorage. The capture mechanism itself is shared (tools::common).
     crate::tools::common::capture_page(
@@ -339,6 +341,7 @@ async fn do_fetch(url: &str, session: &mut BrowserSession, settle_ms: u64) -> Re
         crate::tools::common::CaptureOptions {
             settle_ms,
             capture_local_storage: true,
+            load_timeout: Some(load_timeout),
         },
     )
     .await
@@ -644,7 +647,6 @@ mod tests {
             format: ContentFormat::Markdown,
             respect_robots: false,
             requests_per_second: 100.0,
-            concurrency: 1,
             same_origin: true,
             timeout_secs: 5,
             use_sitemap: false,
@@ -673,7 +675,6 @@ mod tests {
             format: ContentFormat::Markdown,
             respect_robots: true,
             requests_per_second: 100.0,
-            concurrency: 1,
             same_origin: true,
             timeout_secs: 5,
             use_sitemap: false,
@@ -713,7 +714,6 @@ mod tests {
             format: ContentFormat::Markdown,
             respect_robots: false,
             requests_per_second: 100.0,
-            concurrency: 1,
             same_origin: true,
             timeout_secs: 5,
             use_sitemap: false,
@@ -752,7 +752,6 @@ mod tests {
             format: ContentFormat::Markdown,
             respect_robots: false,
             requests_per_second: 100.0,
-            concurrency: 1,
             same_origin: false,
             timeout_secs: 5,
             use_sitemap: false,
@@ -782,7 +781,6 @@ mod tests {
             format: ContentFormat::Markdown,
             respect_robots: false,
             requests_per_second: 100.0,
-            concurrency: 1,
             same_origin: true,
             timeout_secs: 5,
             use_sitemap: false,
@@ -816,7 +814,6 @@ mod tests {
             format: ContentFormat::Markdown,
             respect_robots: false,
             requests_per_second: 100.0,
-            concurrency: 1,
             same_origin: true,
             timeout_secs: 5,
             use_sitemap: false,
@@ -911,7 +908,6 @@ mod tests {
             format: ContentFormat::Markdown,
             respect_robots: false,
             requests_per_second: 100.0,
-            concurrency: 1,
             same_origin: true,
             timeout_secs: 5,
             use_sitemap: false,

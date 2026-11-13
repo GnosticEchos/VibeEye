@@ -57,10 +57,6 @@ pub enum Commands {
         #[arg(short, long, value_name = "DIR")]
         output: Option<PathBuf>,
 
-        /// Maximum concurrent fetches
-        #[arg(long)]
-        concurrency: Option<usize>,
-
         /// Per-page timeout in seconds
         #[arg(long)]
         timeout: Option<u64>,
@@ -129,10 +125,6 @@ pub enum Commands {
         /// Requests per second per host
         #[arg(long)]
         requests_per_second: Option<f64>,
-
-        /// Maximum concurrent fetches
-        #[arg(long)]
-        concurrency: Option<usize>,
 
         /// Restrict to same origin
         #[arg(long)]

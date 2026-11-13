@@ -49,8 +49,19 @@ fn is_test_mode() -> bool {
 pub struct BrowserSession {
     engine: Option<ServoEngine>,
     nav_state: NavigationState,
-    #[allow(dead_code)]
     thresholds: HealthThresholds,
+    /// Held while the session owns the engine; serializes engine access
+    /// across independent borrowers (e.g. MCP tools during a crawl).
+    _queue_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+/// Process-wide FIFO queue for engine access. Sessions created via
+/// `queued()` wait here instead of failing with "already in use".
+static ENGINE_QUEUE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
+    std::sync::OnceLock::new();
+
+fn engine_queue() -> &'static std::sync::Arc<tokio::sync::Mutex<()>> {
+    ENGINE_QUEUE.get_or_init(|| std::sync::Arc::new(tokio::sync::Mutex::new(())))
 }
 
 impl BrowserSession {
@@ -68,6 +79,7 @@ impl BrowserSession {
                 engine: None,
                 nav_state: NavigationState::default(),
                 thresholds,
+                _queue_guard: None,
             });
         }
 
@@ -127,17 +139,72 @@ impl BrowserSession {
             engine,
             nav_state: NavigationState::default(),
             thresholds,
+            _queue_guard: None,
         })
+    }
+
+    /// Create a session, waiting in a FIFO queue when the engine is busy
+    /// (e.g. an MCP browser tool while a crawl holds the engine).
+    pub async fn queued() -> Result<Self> {
+        if is_test_mode() {
+            return Self::new();
+        }
+        let guard = engine_queue().clone().lock_owned().await;
+        let mut session = Self::new()?;
+        session._queue_guard = Some(guard);
+        Ok(session)
+    }
+
+    /// Mid-job health check: if metrics cross the restart thresholds, return
+    /// the engine to the pool and re-borrow (the creation path performs the
+    /// actual restart). Safe to call periodically during long jobs.
+    pub async fn restart_if_unhealthy(&mut self) -> Result<()> {
+        if is_test_mode() || self.engine.is_none() {
+            return Ok(());
+        }
+        let should_restart = GLOBAL_METRICS
+            .get()
+            .map(|m| {
+                let mut g = m.lock().unwrap();
+                g.update_memory();
+                g.should_restart(&self.thresholds).should_restart()
+            })
+            .unwrap_or(false);
+        if !should_restart {
+            return Ok(());
+        }
+        info!("restarting engine mid-job (health thresholds crossed)");
+        // Return the engine, then re-borrow; with_thresholds resets metrics
+        // and builds a fresh engine.
+        if let Some(engine) = self.engine.take()
+            && let Some(mutex) = GLOBAL_ENGINE.get()
+            && let Ok(mut guard) = mutex.lock()
+        {
+            *guard = Some(engine);
+        }
+        let mut fresh = Self::with_thresholds(self.thresholds.clone())?;
+        self.engine = fresh.engine.take();
+        Ok(())
     }
 
     /// Navigate to a URL and wait for the page to finish loading.
     pub async fn navigate(&mut self, url: &str) -> Result<()> {
+        self.navigate_with_timeout(url, std::time::Duration::from_secs(15))
+            .await
+    }
+
+    /// Navigate with an explicit page-load timeout.
+    pub async fn navigate_with_timeout(
+        &mut self,
+        url: &str,
+        load_timeout: std::time::Duration,
+    ) -> Result<()> {
         self.nav_state.pending_url = Some(url.to_string());
 
         let start = std::time::Instant::now();
 
         if let Some(ref engine) = self.engine {
-            let result = engine.navigate(url).await;
+            let result = engine.navigate_with_timeout(url, load_timeout).await;
 
             // Record metrics
             if let Some(metrics) = GLOBAL_METRICS.get() {

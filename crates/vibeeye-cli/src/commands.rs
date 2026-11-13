@@ -60,7 +60,6 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
             output_urls,
             respect_robots,
             requests_per_second,
-            concurrency,
             same_origin,
             timeout,
             sitemap,
@@ -82,7 +81,6 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
                 output_urls,
                 respect_robots,
                 requests_per_second,
-                concurrency,
                 same_origin,
                 timeout,
                 sitemap,
@@ -98,7 +96,6 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
             urls_file,
             format,
             output,
-            concurrency,
             timeout,
             settle_ms,
             #[cfg(feature = "surrealdb")]
@@ -112,7 +109,6 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
                 urls_file,
                 format,
                 output,
-                concurrency,
                 timeout,
                 settle_ms,
                 #[cfg(feature = "surrealdb")]
@@ -179,7 +175,6 @@ async fn crawl_command(
     output_urls: Option<PathBuf>,
     respect_robots: Option<bool>,
     requests_per_second: Option<f64>,
-    concurrency: Option<usize>,
     same_origin: Option<bool>,
     timeout: Option<u64>,
     sitemap: Option<bool>,
@@ -219,7 +214,6 @@ async fn crawl_command(
         content_format,
         respect_robots,
         requests_per_second,
-        concurrency,
         same_origin,
         timeout,
         sitemap,
@@ -241,7 +235,6 @@ async fn batch_command(
     urls_file: PathBuf,
     format: Option<String>,
     output: Option<PathBuf>,
-    concurrency: Option<usize>,
     timeout: Option<u64>,
     settle_ms: Option<u64>,
     #[cfg(feature = "surrealdb")] surrealdb: bool,
@@ -307,7 +300,6 @@ async fn batch_command(
         format: content_format,
         timeout_secs: timeout.unwrap_or(15),
         settle_ms: settle_ms.unwrap_or(2000),
-        concurrency: concurrency.unwrap_or(4),
         outputs,
     };
 
@@ -373,7 +365,6 @@ fn build_crawl_options(
     content_format: ContentFormat,
     respect_robots: Option<bool>,
     requests_per_second: Option<f64>,
-    concurrency: Option<usize>,
     same_origin: Option<bool>,
     timeout: Option<u64>,
     sitemap: Option<bool>,
@@ -405,7 +396,6 @@ fn build_crawl_options(
         requests_per_second: requests_per_second
             .or(profile.requests_per_second)
             .unwrap_or(2.0),
-        concurrency: concurrency.or(profile.concurrency).unwrap_or(4),
         same_origin: same_origin.or(profile.same_origin).unwrap_or(true),
         timeout_secs: timeout.or(profile.timeout).unwrap_or(15),
         use_sitemap: sitemap.or(profile.sitemap).unwrap_or(false),

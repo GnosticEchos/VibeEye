@@ -56,13 +56,16 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
 /// crawl/batch policy control.
 #[cfg(feature = "servo")]
 pub async fn navigate_and_capture(url: &str) -> Result<PageCapture> {
-    let mut session = BrowserSession::new().map_err(|e| Error::Browser(e.to_string()))?;
+    let mut session = BrowserSession::queued()
+        .await
+        .map_err(|e| Error::Browser(e.to_string()))?;
     let result = capture_page(
         &mut session,
         url,
         CaptureOptions {
             settle_ms: 2000,
             capture_local_storage: false,
+            load_timeout: None,
         },
     )
     .await;
@@ -79,6 +82,8 @@ pub struct CaptureOptions {
     pub settle_ms: u64,
     /// Whether to snapshot localStorage.
     pub capture_local_storage: bool,
+    /// Page-load timeout (default 15 s when None).
+    pub load_timeout: Option<Duration>,
 }
 
 /// The one capture implementation: HTTP probe (final URL + real status) →
@@ -102,8 +107,9 @@ pub async fn capture_page(
     // Authoritative status from the HTTP layer; None when the probe failed.
     let http_status = metadata.as_ref().map(|m| m.status);
 
+    let load_timeout = opts.load_timeout.unwrap_or(Duration::from_secs(15));
     session
-        .navigate(&resolved_url)
+        .navigate_with_timeout(&resolved_url, load_timeout)
         .await
         .map_err(|e| Error::Navigation(e.to_string()))?;
 

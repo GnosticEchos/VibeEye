@@ -23,6 +23,8 @@ use vibeeye_core::Viewport;
 pub(crate) enum EngineCommand {
     Navigate {
         url: String,
+        /// Page-load timeout; sites with never-ending trackers must not hang.
+        load_timeout: Duration,
         respond: oneshot::Sender<Result<String>>,
     },
     GetHtml {
@@ -84,10 +86,17 @@ impl ServoEngine {
 
     /// Navigate to `url`, wait for load to complete, and return the final URL.
     pub async fn navigate(&self, url: &str) -> Result<String> {
+        self.navigate_with_timeout(url, Duration::from_secs(15))
+            .await
+    }
+
+    /// Navigate with an explicit page-load timeout.
+    pub async fn navigate_with_timeout(&self, url: &str, load_timeout: Duration) -> Result<String> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(EngineCommand::Navigate {
                 url: url.to_string(),
+                load_timeout,
                 respond: tx,
             })
             .map_err(|e| Error::Browser(format!("send navigate: {e}")))?;
@@ -272,8 +281,18 @@ fn handle_command(
     rendering_context: &Rc<dyn RenderingContext>,
 ) -> bool {
     match cmd {
-        EngineCommand::Navigate { url, respond } => {
-            let result = navigate_cmd(servo, rendering_context.clone(), active_webview, &url);
+        EngineCommand::Navigate {
+            url,
+            load_timeout,
+            respond,
+        } => {
+            let result = navigate_cmd(
+                servo,
+                rendering_context.clone(),
+                active_webview,
+                &url,
+                load_timeout,
+            );
             let _ = respond.send(result);
             true
         }
@@ -316,6 +335,7 @@ fn navigate_cmd(
     rendering_context: Rc<dyn RenderingContext>,
     active_webview: &mut Option<WebView>,
     url: &str,
+    load_timeout: Duration,
 ) -> Result<String> {
     let parsed = Url::parse(url).map_err(|e| Error::Navigation(format!("invalid URL: {e}")))?;
 
@@ -337,10 +357,10 @@ fn navigate_cmd(
         .delegate(delegate)
         .build();
 
-    // Wait for load to complete, but cap at 15 s so sites with
-    // never-ending ads / trackers / analytics don’t hang forever.
+    // Wait for load to complete, capped by the caller's timeout so sites
+    // with never-ending ads / trackers / analytics don't hang forever.
     let start = std::time::Instant::now();
-    let timeout = Duration::from_secs(15);
+    let timeout = load_timeout;
     while webview.load_status() != servo::LoadStatus::Complete {
         if start.elapsed() > timeout {
             warn!(%url, "page load timed out, proceeding with partial content");

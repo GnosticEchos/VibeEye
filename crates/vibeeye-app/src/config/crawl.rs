@@ -10,7 +10,6 @@
 //! format = "markdown"
 //! respect_robots = false
 //! requests_per_second = 2.0
-//! concurrency = 4
 //! same_origin = true
 //! timeout = 15
 //! sitemap = false
@@ -39,7 +38,6 @@ pub struct CrawlProfile {
     pub format: Option<String>,
     pub respect_robots: Option<bool>,
     pub requests_per_second: Option<f64>,
-    pub concurrency: Option<usize>,
     pub same_origin: Option<bool>,
     pub timeout: Option<u64>,
     pub sitemap: Option<bool>,
@@ -111,7 +109,6 @@ impl CrawlProfile {
         merge_opt!(self, other, format);
         merge_opt!(self, other, respect_robots, copy);
         merge_opt!(self, other, requests_per_second, copy);
-        merge_opt!(self, other, concurrency, copy);
         merge_opt!(self, other, same_origin, copy);
         merge_opt!(self, other, timeout, copy);
         merge_opt!(self, other, sitemap, copy);
