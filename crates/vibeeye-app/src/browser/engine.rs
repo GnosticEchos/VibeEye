@@ -223,7 +223,7 @@ fn run_engine(
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let user_event_triggered = Arc::new(AtomicBool::new(false));
-    let waker = Box::new(EventLoopWakerImpl(user_event_triggered));
+    let waker = Box::new(EventLoopWakerImpl(user_event_triggered.clone()));
 
     let servo = ServoBuilder::default()
         .preferences(preferences)
@@ -239,6 +239,7 @@ fn run_engine(
     let mut active_webview: Option<WebView> = None;
 
     loop {
+        user_event_triggered.store(false, Ordering::Relaxed);
         servo.spin_event_loop();
 
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -247,7 +248,18 @@ fn run_engine(
             }
         }
 
-        std::thread::yield_now();
+        // Idle: block until a command arrives or Servo's waker signals pending
+        // work. The 50 ms cap bounds waker-to-spin latency; an idle engine no
+        // longer busy-spins a core.
+        match cmd_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(cmd) => {
+                if !handle_command(&servo, cmd, &mut active_webview, &rendering_context) {
+                    return Ok(());
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
     }
 }
 
@@ -452,7 +464,9 @@ impl WebViewDelegate for HeadlessWebViewDelegate {
     }
 
     fn notify_new_frame_ready(&self, _webview: WebView) {
-        debug!("new frame ready");
+        // Fires per rendered frame; trace-only to avoid unbounded DEBUG volume
+        // during crawls (observed: 6.6 GB of logs for one crawl).
+        trace!("new frame ready");
     }
 
     fn notify_crashed(&self, _webview: WebView, _reason: String, _backtrace: Option<String>) {

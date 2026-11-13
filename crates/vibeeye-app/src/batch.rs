@@ -105,95 +105,18 @@ async fn fetch_one(url: &str, session: &mut BrowserSession, opts: &BatchOptions)
 }
 
 async fn do_fetch(url: &str, session: &mut BrowserSession, settle_ms: u64) -> Result<PageCapture> {
-    session
-        .navigate(url)
-        .await
-        .map_err(|e| crate::Error::Navigation(e.to_string()))?;
-
-    let status_str = session
-        .eval_js(
-            r#"
-            (() => {
-                const nav = performance.getEntriesByType('navigation')[0];
-                if (nav && nav.responseStatus) return String(nav.responseStatus);
-                return "200";
-            })()
-            "#,
-        )
-        .await
-        .unwrap_or_else(|_| "200".to_string());
-
-    let status_num: u16 = status_str.parse().unwrap_or(200);
-    if status_num >= 400 {
-        return Err(crate::Error::Navigation(format!("HTTP {status_num}")));
-    }
-
-    let mut html = session
-        .get_html()
-        .await
-        .map_err(|e| crate::Error::Browser(e.to_string()))?;
-
-    if html.to_lowercase().contains("<script") {
-        html = settle_and_recapture(session, settle_ms).await?;
-    }
-
-    let title = crate::extraction::extract_title(&html);
-    let current_url = session.current_url().unwrap_or(url).to_string();
-
-    let local_storage = session
-        .eval_js(
-            r#"
-            (() => {
-                const items = {};
-                for (let i = 0; i < localStorage.length; i++) {
-                    const key = localStorage.key(i);
-                    items[key] = localStorage.getItem(key);
-                }
-                return JSON.stringify(items);
-            })()
-            "#,
-        )
-        .await
-        .ok()
-        .and_then(|json_str| serde_json::from_str(&json_str).ok());
-
-    Ok(PageCapture {
-        url: current_url,
-        html,
-        title,
-        http_status: Some(status_num),
-        local_storage,
-    })
-}
-
-async fn settle_and_recapture(session: &mut BrowserSession, settle_ms: u64) -> Result<String> {
-    let max_iterations = 3;
-    let sleep_per_iteration = Duration::from_millis(settle_ms.max(1) / max_iterations);
-
-    for _ in 0..max_iterations {
-        let before = session
-            .eval_js("document.body ? document.body.scrollHeight : 0")
-            .await
-            .unwrap_or_else(|_| "0".to_string());
-        session
-            .eval_js("window.scrollTo(0, document.body.scrollHeight)")
-            .await
-            .ok();
-        tokio::time::sleep(sleep_per_iteration).await;
-        let after = session
-            .eval_js("document.body ? document.body.scrollHeight : 0")
-            .await
-            .unwrap_or_else(|_| "0".to_string());
-
-        if before == after {
-            break;
-        }
-    }
-
-    session
-        .get_html()
-        .await
-        .map_err(|e| crate::Error::Browser(e.to_string()))
+    // Batch policy: same capture mechanism as crawl (tools::common), with
+    // redirect resolution and localStorage snapshot. Batch previously skipped
+    // the HTTP probe; it now gets the real HTTP status too.
+    crate::tools::common::capture_page(
+        session,
+        url,
+        crate::tools::common::CaptureOptions {
+            settle_ms,
+            capture_local_storage: true,
+        },
+    )
+    .await
 }
 
 fn error_result(url: &str, format: &ContentFormat, err: &crate::Error) -> CrawlResult {

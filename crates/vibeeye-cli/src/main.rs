@@ -38,7 +38,17 @@ fn main() -> Result<()> {
     }
 
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(async_main())
+    let result = rt.block_on(async_main());
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // Bypass Servo/SpiderMonkey teardown (known segfault-on-drop) and
+            // exit truthfully: errors exit nonzero.
+            eprintln!("Error: {e:#}");
+            let _ = std::io::Write::flush(&mut std::io::stderr());
+            unsafe { libc::_exit(1) }
+        }
+    }
 }
 
 async fn async_main() -> Result<()> {

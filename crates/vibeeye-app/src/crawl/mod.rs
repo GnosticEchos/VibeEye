@@ -331,70 +331,17 @@ async fn fetch_with_session(
 }
 
 async fn do_fetch(url: &str, session: &mut BrowserSession, settle_ms: u64) -> Result<PageCapture> {
-    let resolved_url = crate::tools::common::resolve_redirect_url(url)
-        .await
-        .unwrap_or_else(|| url.to_string());
-
-    session
-        .navigate(&resolved_url)
-        .await
-        .map_err(|e| crate::Error::Navigation(e.to_string()))?;
-
-    // Check HTTP status via PerformanceNavigationTiming
-    let status_str = session
-        .eval_js(
-            r#"
-            (() => {
-                const nav = performance.getEntriesByType('navigation')[0];
-                if (nav && nav.responseStatus) return String(nav.responseStatus);
-                return "200";
-            })()
-            "#,
-        )
-        .await
-        .unwrap_or_else(|_| "200".to_string());
-
-    let status_num: u16 = status_str.parse().unwrap_or(200);
-    if status_num >= 400 {
-        return Err(crate::Error::Navigation(format!("HTTP {status_num}")));
-    }
-
-    let mut html = session
-        .get_html()
-        .await
-        .map_err(|e| crate::Error::Browser(e.to_string()))?;
-
-    if html.to_lowercase().contains("<script") {
-        html = session.settle_and_get_html(settle_ms).await?;
-    }
-
-    // Capture localStorage snapshot
-    let local_storage = session
-        .eval_js(
-            r#"
-            (() => {
-                const items = {};
-                for (let i = 0; i < localStorage.length; i++) {
-                    const key = localStorage.key(i);
-                    items[key] = localStorage.getItem(key);
-                }
-                return JSON.stringify(items);
-            })()
-            "#,
-        )
-        .await
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok());
-
-    let title = crate::extraction::extract_title(&html);
-    let current_url = session.current_url().unwrap_or(&resolved_url).to_string();
-    Ok(PageCapture {
-        url: current_url,
-        html,
-        title,
-        http_status: Some(status_num),
-        local_storage,
-    })
+    // Crawl policy: settle with the crawl's configured time and snapshot
+    // localStorage. The capture mechanism itself is shared (tools::common).
+    crate::tools::common::capture_page(
+        session,
+        url,
+        crate::tools::common::CaptureOptions {
+            settle_ms,
+            capture_local_storage: true,
+        },
+    )
+    .await
 }
 
 fn error_result(url: &str, depth: u32, format: &ContentFormat, err: &crate::Error) -> CrawlResult {

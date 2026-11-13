@@ -12,14 +12,24 @@ pub struct PageCapture {
     pub url: String,
     pub html: String,
     pub title: Option<String>,
+    /// Real HTTP status from the network layer. None when unknown — never a
+    /// fabricated 200.
     pub http_status: Option<u16>,
     pub local_storage: Option<HashMap<String, String>>,
 }
 
-/// Use a lightweight HTTP GET to follow redirects and discover the final URL.
-/// This compensates for Servo headless mode not updating `window.location.href`
-/// after server-side redirects, which breaks relative link resolution.
-pub(crate) async fn resolve_redirect_url(url: &str) -> Option<String> {
+/// Outcome of the lightweight HTTP probe: final URL after redirects plus the
+/// authoritative HTTP status from the network layer.
+pub(crate) struct UrlMetadata {
+    pub final_url: String,
+    pub status: u16,
+}
+
+/// Lightweight HTTP GET that follows redirects and reports the final URL and
+/// real HTTP status. Compensates for Servo headless mode not updating
+/// `window.location.href` after server-side redirects, and for Servo's
+/// `responseStatus` being unreliable (previously fabricated as 200).
+pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(10))
         .timeout(Duration::from_secs(5))
@@ -27,27 +37,81 @@ pub(crate) async fn resolve_redirect_url(url: &str) -> Option<String> {
         .ok()?;
     let response = client.get(url).send().await.ok()?;
     let final_url = response.url().to_string();
-    let original = url::Url::parse(url).ok()?;
-    let resolved = url::Url::parse(&final_url).ok()?;
-    if resolved != original {
-        return Some(final_url);
-    }
-    None
+    // Preserve the caller's URL string when nothing actually changed
+    // (Url::parse normalizes "https://example.com" to ".../").
+    let unchanged =
+        matches!((url::Url::parse(url), url::Url::parse(&final_url)), (Ok(a), Ok(b)) if a == b);
+    Some(UrlMetadata {
+        final_url: if unchanged {
+            url.to_string()
+        } else {
+            final_url
+        },
+        status: response.status().as_u16(),
+    })
 }
 
-/// Navigate to URL and capture page data
+/// Navigate to a URL and capture page data. Single-page tools capture with a
+/// fixed 2 s settle and no localStorage; use `capture_page` directly for
+/// crawl/batch policy control.
 #[cfg(feature = "servo")]
 pub async fn navigate_and_capture(url: &str) -> Result<PageCapture> {
-    let resolved_url = resolve_redirect_url(url)
-        .await
-        .unwrap_or_else(|| url.to_string());
-
     let mut session = BrowserSession::new().map_err(|e| Error::Browser(e.to_string()))?;
+    let result = capture_page(
+        &mut session,
+        url,
+        CaptureOptions {
+            settle_ms: 2000,
+            capture_local_storage: false,
+        },
+    )
+    .await;
+    session.close().await.ok();
+    result
+}
+
+/// Policy knobs for a page capture. The mechanism is shared; crawl, batch,
+/// and single-page tools differ only in these options.
+#[cfg(feature = "servo")]
+#[derive(Debug, Clone, Copy)]
+pub struct CaptureOptions {
+    /// Settle time for SPA content in milliseconds.
+    pub settle_ms: u64,
+    /// Whether to snapshot localStorage.
+    pub capture_local_storage: bool,
+}
+
+/// The one capture implementation: HTTP probe (final URL + real status) →
+/// Servo navigate → SPA settle → title/localStorage capture.
+#[cfg(feature = "servo")]
+pub async fn capture_page(
+    session: &mut BrowserSession,
+    url: &str,
+    opts: CaptureOptions,
+) -> Result<PageCapture> {
+    // Test-stub mode has no real page; skip the network probe entirely.
+    let metadata = if std::env::var_os("VIBEYE_TEST_STUB").is_some() {
+        None
+    } else {
+        resolve_url_metadata(url).await
+    };
+    let resolved_url = metadata
+        .as_ref()
+        .map(|m| m.final_url.clone())
+        .unwrap_or_else(|| url.to_string());
+    // Authoritative status from the HTTP layer; None when the probe failed.
+    let http_status = metadata.as_ref().map(|m| m.status);
 
     session
         .navigate(&resolved_url)
         .await
         .map_err(|e| Error::Navigation(e.to_string()))?;
+
+    if let Some(status) = http_status
+        && status >= 400
+    {
+        return Err(Error::Navigation(format!("HTTP {status}")));
+    }
 
     let mut html = session
         .get_html()
@@ -55,23 +119,71 @@ pub async fn navigate_and_capture(url: &str) -> Result<PageCapture> {
         .map_err(|e| Error::Browser(e.to_string()))?;
 
     if html.to_lowercase().contains("<script") {
-        html = session
-            .settle_and_get_html(2000)
-            .await
-            .map_err(|e| Error::Browser(e.to_string()))?;
+        html = settle_and_recapture(session, opts.settle_ms).await?;
     }
 
     let title = crate::extraction::extract_title(&html);
+    let current_url = session.current_url().unwrap_or(&resolved_url).to_string();
 
-    let url = session.current_url().unwrap_or(&resolved_url).to_string();
-
-    session.close().await.ok();
+    let local_storage = if opts.capture_local_storage {
+        session
+            .eval_js(
+                r#"
+                (() => {
+                    const items = {};
+                    for (let i = 0; i < localStorage.length; i++) {
+                        const key = localStorage.key(i);
+                        items[key] = localStorage.getItem(key);
+                    }
+                    return JSON.stringify(items);
+                })()
+                "#,
+            )
+            .await
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+    } else {
+        None
+    };
 
     Ok(PageCapture {
-        url,
+        url: current_url,
         html,
         title,
-        http_status: None,
-        local_storage: None,
+        http_status,
+        local_storage,
     })
+}
+
+/// Scroll-settle loop for SPA content: scroll until the document height
+/// stabilizes, then recapture the rendered HTML.
+#[cfg(feature = "servo")]
+async fn settle_and_recapture(session: &mut BrowserSession, settle_ms: u64) -> Result<String> {
+    let max_iterations = 3;
+    let sleep_per_iteration = Duration::from_millis(settle_ms.max(1) / max_iterations);
+
+    for _ in 0..max_iterations {
+        let before = session
+            .eval_js("document.body ? document.body.scrollHeight : 0")
+            .await
+            .unwrap_or_else(|_| "0".to_string());
+        session
+            .eval_js("window.scrollTo(0, document.body.scrollHeight)")
+            .await
+            .ok();
+        tokio::time::sleep(sleep_per_iteration).await;
+        let after = session
+            .eval_js("document.body ? document.body.scrollHeight : 0")
+            .await
+            .unwrap_or_else(|_| "0".to_string());
+
+        if before == after {
+            break;
+        }
+    }
+
+    session
+        .get_html()
+        .await
+        .map_err(|e| Error::Browser(e.to_string()))
 }
