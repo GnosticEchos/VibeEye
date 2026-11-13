@@ -19,7 +19,6 @@ async fn test_browse_navigate_roundtrip() {
     let tool = BrowseTool;
     let input = BrowseInput {
         url: "https://example.com".to_string(),
-        wait_until: None,
     };
     let output = TypedTool::execute(&tool, input).await.unwrap();
 

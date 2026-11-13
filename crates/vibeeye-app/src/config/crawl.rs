@@ -144,7 +144,17 @@ impl CrawlConfig {
     /// default location (`~/.config/vibe-eye/crawl.toml`).
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
         let path = match explicit {
-            Some(p) => p.to_path_buf(),
+            Some(p) => {
+                // An explicitly named config file must exist — silently falling
+                // back to defaults hides typos and wrong paths.
+                if !p.exists() {
+                    return Err(crate::Error::InvalidInput(format!(
+                        "config file not found: {}",
+                        p.display()
+                    )));
+                }
+                p.to_path_buf()
+            }
             None => {
                 let config_dir = dirs::config_dir().ok_or_else(|| {
                     crate::Error::InvalidInput("no config directory found".into())
@@ -270,5 +280,14 @@ mod tests {
         let r3 = config.resolve("https://docs.example.com/page").unwrap();
         assert_eq!(r3.max_depth, Some(5));
         assert_eq!(r3.sitemap, Some(true));
+    }
+
+    #[test]
+    fn test_explicit_config_path_must_exist() {
+        let missing = std::path::Path::new("/nonexistent/vibe-eye-test/crawl.toml");
+        let result = CrawlConfig::load(Some(missing));
+        assert!(result.is_err(), "missing explicit config must error");
+        let msg = result.unwrap_err().to_string();
+        assert!(msg.contains("config file not found"), "got: {msg}");
     }
 }

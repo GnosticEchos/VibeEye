@@ -55,16 +55,15 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
     let base_url = Url::parse(&opts.url)
         .map_err(|e| crate::Error::InvalidInput(format!("invalid seed URL: {e}")))?;
 
-    let origin = format!(
-        "{}://{}",
-        base_url.scheme(),
-        base_url.host_str().unwrap_or("")
-    );
+    let origin = origin_key(&base_url);
 
     // Pass the seed URL (opts.url) to build_queue for sitemap fetching
     // This allows sitemap to be fetched from the correct path (e.g., /docs/sitemap.xml)
     let (mut queue, mut visited) = build_queue(&opts, &opts.url).await;
-    let robots = load_robots(&opts, &origin).await;
+    // Robots rules are per-origin: with cross-origin crawling enabled, each
+    // new origin's robots.txt is fetched lazily and cached.
+    let mut robots_cache: HashMap<String, robots::RobotsTxt> = HashMap::new();
+    robots_cache.insert(origin.clone(), load_robots(&opts, &origin).await);
     let semaphore = Arc::new(Semaphore::new(opts.concurrency.max(1)));
     let mut host_last_request: HashMap<String, Instant> = HashMap::new();
     let mut results: Vec<CrawlResult> = Vec::new();
@@ -89,7 +88,13 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             info!("reached max_pages limit ({}) — stopping crawl", max);
             break;
         }
-        if !should_crawl_page(depth, &url, &robots, &opts) {
+        let url_origin = Url::parse(&url).map(|u| origin_key(&u)).unwrap_or_default();
+        if !robots_cache.contains_key(&url_origin) {
+            let policy = load_robots(&opts, &url_origin).await;
+            robots_cache.insert(url_origin.clone(), policy);
+        }
+        let robots = &robots_cache[&url_origin];
+        if !should_crawl_page(depth, &url, robots, &opts) {
             continue;
         }
 
@@ -244,6 +249,15 @@ async fn load_robots(opts: &CrawlOptions, origin: &str) -> robots::RobotsTxt {
     } else {
         robots::RobotsTxt::default()
     }
+}
+
+/// Origin identity including non-default port: http://host[:port].
+pub(crate) fn origin_key(url: &Url) -> String {
+    let mut key = format!("{}://{}", url.scheme(), url.host_str().unwrap_or(""));
+    if let Some(port) = url.port() {
+        key.push_str(&format!(":{port}"));
+    }
+    key
 }
 
 fn should_crawl_page(

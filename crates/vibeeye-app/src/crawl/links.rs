@@ -82,7 +82,8 @@ pub fn normalize_url(url: &str) -> String {
     format!("{scheme}://{host}{port_str}{path}{query_str}")
 }
 
-/// Return true when `url` shares the same origin (scheme + host) as `origin_url`.
+/// Return true when `url` shares the same origin (scheme + host + effective
+/// port) as `origin_url`.
 pub fn is_same_origin(url: &str, origin_url: &Url) -> bool {
     let Ok(parsed) = Url::parse(url) else {
         return false;
@@ -93,7 +94,9 @@ pub fn is_same_origin(url: &str, origin_url: &Url) -> bool {
     let origin_scheme = origin_url.scheme().to_ascii_lowercase();
     let origin_host = origin_url.host_str().unwrap_or("").to_ascii_lowercase();
 
-    scheme == origin_scheme && host == origin_host
+    scheme == origin_scheme
+        && host == origin_host
+        && parsed.port_or_known_default() == origin_url.port_or_known_default()
 }
 
 #[cfg(test)]
@@ -138,6 +141,10 @@ mod tests {
         assert!(is_same_origin("https://example.com/page", &origin));
         assert!(is_same_origin("https://example.com:443/page", &origin));
         assert!(!is_same_origin("https://other.com/page", &origin));
+        assert!(!is_same_origin("https://example.com:8443/page", &origin));
+        let local = Url::parse("http://localhost:8000/").unwrap();
+        assert!(is_same_origin("http://localhost:8000/a", &local));
+        assert!(!is_same_origin("http://localhost:9000/a", &local));
         assert!(!is_same_origin("http://example.com/page", &origin));
     }
 

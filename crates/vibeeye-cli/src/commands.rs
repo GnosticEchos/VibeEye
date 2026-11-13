@@ -137,10 +137,7 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
 async fn navigate(url: String) -> Result<()> {
     tracing::debug!(%url, "navigate command");
     let tool = BrowseTool;
-    let input = BrowseInput {
-        url,
-        wait_until: None,
-    };
+    let input = BrowseInput { url };
     let output = TypedTool::execute(&tool, input).await?;
     tracing::debug!(title = ?output.title, "navigate complete");
     print_json(&output)
@@ -197,7 +194,12 @@ async fn crawl_command(
     tracing::debug!(%url, "crawl command");
 
     let (_config, profile) = load_profile(config_path.as_deref(), &url)?;
-    let content_format = resolve_content_format(format.as_deref(), profile.format.as_deref());
+    let content_format = resolve_content_format(format.as_deref(), profile.format.as_deref())?;
+
+    #[cfg(all(feature = "embeddings", feature = "surrealdb"))]
+    if embed && !surrealdb {
+        return Err(anyhow::anyhow!("--embed requires --surrealdb"));
+    }
 
     let seed_urls = if let Some(ref path) = urls_file {
         read_seed_urls(path)?
@@ -253,11 +255,12 @@ async fn batch_command(
         return Err(anyhow::anyhow!("no URLs found in {:?}", urls_file));
     }
 
-    let content_format = match format.as_deref() {
-        Some("html") => ContentFormat::Html,
-        Some("text") => ContentFormat::Text,
-        _ => ContentFormat::Markdown,
-    };
+    let content_format = resolve_content_format(format.as_deref(), None)?;
+
+    #[cfg(all(feature = "embeddings", feature = "surrealdb"))]
+    if embed && !surrealdb {
+        return Err(anyhow::anyhow!("--embed requires --surrealdb"));
+    }
 
     #[cfg(feature = "surrealdb")]
     let surreal_output = if surrealdb {
@@ -345,12 +348,18 @@ fn read_seed_urls(path: &std::path::Path) -> Result<Vec<String>> {
     Ok(urls)
 }
 
-fn resolve_content_format(format: Option<&str>, profile_format: Option<&str>) -> ContentFormat {
+fn resolve_content_format(
+    format: Option<&str>,
+    profile_format: Option<&str>,
+) -> Result<ContentFormat> {
     let format_str = format.or(profile_format).unwrap_or("markdown");
     match format_str {
-        "html" => ContentFormat::Html,
-        "text" => ContentFormat::Text,
-        _ => ContentFormat::Markdown,
+        "markdown" => Ok(ContentFormat::Markdown),
+        "html" => Ok(ContentFormat::Html),
+        "text" => Ok(ContentFormat::Text),
+        other => Err(anyhow::anyhow!(
+            "unknown content format '{other}'; expected markdown, html, or text"
+        )),
     }
 }
 
@@ -388,8 +397,8 @@ fn build_crawl_options(
     CrawlOptions {
         url,
         seed_urls,
-        max_depth,
-        max_pages,
+        max_depth: max_depth.or(profile.max_depth),
+        max_pages: max_pages.or(profile.max_pages),
         max_discovered_urls,
         format: content_format,
         respect_robots: respect_robots.or(profile.respect_robots).unwrap_or(false),
@@ -638,6 +647,14 @@ mod tests {
     use super::*;
     use vibeeye_app::config::CrawlProfile;
     use vibeeye_core::ContentFormat;
+
+    #[test]
+    fn test_unknown_format_errors() {
+        assert!(resolve_content_format(Some("xml"), None).is_err());
+        assert!(resolve_content_format(Some("markdown"), None).is_ok());
+        assert!(resolve_content_format(None, Some("pdf")).is_err());
+        assert!(resolve_content_format(None, None).is_ok());
+    }
 
     // ── build_outputs tests ─────────────────────────────────────────────
 

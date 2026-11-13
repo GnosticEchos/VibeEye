@@ -42,9 +42,6 @@ impl<T: Serialize> IntoMap for T {
 pub struct BrowserNavigateParams {
     /// URL to navigate to
     pub url: String,
-    /// Optional wait condition (stub for WP05)
-    #[serde(default)]
-    pub wait_until: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]

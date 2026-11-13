@@ -12,9 +12,6 @@ use crate::discovery::TypedTool;
 pub struct BrowseInput {
     /// URL to navigate to
     pub url: String,
-    /// Optional wait condition (stub for WP05)
-    #[serde(default)]
-    pub wait_until: Option<String>,
 }
 
 /// Output from the browse tool

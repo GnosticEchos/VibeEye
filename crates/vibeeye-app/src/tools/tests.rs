@@ -8,7 +8,6 @@ async fn test_browse_tool_execute() {
     let tool = BrowseTool;
     let input = BrowseInput {
         url: "https://example.com".to_string(),
-        wait_until: None,
     };
 
     let result = TypedTool::execute(&tool, input).await;

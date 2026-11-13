@@ -429,6 +429,13 @@ fn should_skip_arg(arg: &clap::Arg, omit_help_tree_flags: bool) -> bool {
     id == "help" || id == "version" || (omit_help_tree_flags && id.starts_with("tree_"))
 }
 
+/// True when the option consumes a value (clap ArgAction::Set/Append),
+/// false for flags (SetTrue/SetFalse/Count).
+fn takes_value(arg: &clap::Arg) -> bool {
+    use clap::ArgAction;
+    matches!(arg.get_action(), ArgAction::Set | ArgAction::Append)
+}
+
 fn positional_to_json(arg: &clap::Arg) -> Value {
     let mut map = serde_json::Map::new();
     map.insert("name".to_string(), json!(arg.get_id().to_string()));
@@ -442,7 +449,7 @@ fn option_to_json(arg: &clap::Arg) -> Value {
     map.insert("name".to_string(), json!(arg.get_id().to_string()));
     map.insert("type".to_string(), json!("option"));
     map.insert("required".to_string(), json!(arg.is_required_set()));
-    map.insert("takes_value".to_string(), json!(!arg.is_positional()));
+    map.insert("takes_value".to_string(), json!(takes_value(arg)));
     if let Some(long) = arg.get_long() {
         map.insert("long".to_string(), json!(long));
     }
@@ -496,6 +503,31 @@ fn should_skip_subcommand(sub: &Command, ignore: &HashSet<String>, tree_all: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_takes_value_reflects_action() {
+        use clap::{Arg, ArgAction, Command};
+        let cmd = Command::new("t")
+            .arg(Arg::new("flag").long("flag").action(ArgAction::SetTrue))
+            .arg(Arg::new("opt").long("opt").action(ArgAction::Set))
+            .arg(Arg::new("pos").action(ArgAction::Set));
+        let mut flag_seen = false;
+        let mut opt_seen = false;
+        for arg in cmd.get_arguments() {
+            match arg.get_id().as_str() {
+                "flag" => {
+                    flag_seen = true;
+                    assert!(!takes_value(arg), "SetTrue flag must not take a value")
+                }
+                "opt" => {
+                    opt_seen = true;
+                    assert!(takes_value(arg))
+                }
+                _ => {}
+            }
+        }
+        assert!(flag_seen && opt_seen);
+    }
 
     #[test]
     fn test_parse_no_help_tree() {
