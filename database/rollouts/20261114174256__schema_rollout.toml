@@ -1,0 +1,77 @@
+id = "20261114174256__schema_rollout"
+name = "schema_rollout"
+source_schema_hash = "8c2c705ea27919896d9376529d1631539f3d4969a1a95e5e9f1ed9d4f06da33f"
+target_schema_hash = "692749f0f96f5647a1a522256b9ed693b399b3cdfa825238bff167c66d3951d0"
+compatibility = "phased"
+renames = []
+
+[[steps]]
+id = "apply_expand_schema"
+phase = "start"
+kind = "apply_files"
+
+[[steps.files]]
+path = "schema/01_pages.surql"
+hash = "259dd32b6602319395f0580f63f4b794eeda31fbdfaceb994106e6affacc4c19"
+
+[[steps.files]]
+path = "schema/03_chunks.surql"
+hash = "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+
+[[steps.files]]
+path = "schema/04_observability.surql"
+hash = "8223d20b91faecbcc8e9d673ebb04c512d50739cc1a538abda1975ebae0904df"
+
+[[steps.files]]
+path = "schema/05_metadata.surql"
+hash = "075c8f2def4b069882f4e849229aacbae0e9d86f871ab2b21b8df67167d156b6"
+
+[[steps]]
+id = "rollback_modified_schema"
+phase = "rollback"
+kind = "restore_definitions"
+
+[[steps.entities]]
+kind = "field"
+scope = "chunk"
+name = "page"
+
+[[steps.entities]]
+kind = "field"
+scope = "crawl_url"
+name = "page"
+
+[[steps]]
+id = "remove_legacy_entities"
+phase = "complete"
+kind = "remove_entities"
+
+[[steps.entities]]
+kind = "index"
+scope = "chunk"
+name = "idx_chunk_unique"
+
+[[steps.entities]]
+kind = "index"
+scope = "crawl_url"
+name = "idx_crawl_url_group"
+
+[[steps.entities]]
+kind = "index"
+scope = "crawl_url"
+name = "idx_crawl_url_unique"
+
+[[steps.entities]]
+kind = "index"
+scope = "db_metadata"
+name = "idx_metadata_key"
+
+[[steps.entities]]
+kind = "index"
+scope = "page"
+name = "idx_page_group"
+
+[[steps.entities]]
+kind = "index"
+scope = "page"
+name = "idx_url_group"

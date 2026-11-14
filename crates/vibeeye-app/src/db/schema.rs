@@ -10,8 +10,8 @@ pub async fn bootstrap(db: &Surreal<Any>) -> Result<()> {
 /// Read a metadata value by key.
 pub async fn get_metadata(db: &Surreal<Any>, key: &str) -> Result<Option<String>> {
     let mut result = db
-        .query("SELECT `value` FROM db_metadata WHERE key = $key")
-        .bind(("key", key))
+        .query("SELECT `value` FROM $id")
+        .bind(("id", super::ids::metadata_id(key)))
         .await?;
     let row: Option<String> = result.take("value")?;
     Ok(row)
@@ -19,10 +19,9 @@ pub async fn get_metadata(db: &Surreal<Any>, key: &str) -> Result<Option<String>
 
 /// Write a metadata value by key.
 pub async fn set_metadata(db: &Surreal<Any>, key: &str, value: &str) -> Result<()> {
-    // SET must include `key`: UPSERT ... WHERE creates a fresh record when no
-    // match exists, and without `key` the insert violates the schema.
     let response = db
-        .query("UPSERT db_metadata SET key = $key, `value` = $value, updated_at = time::now() WHERE key = $key")
+        .query("UPSERT $id SET key = $key, `value` = $value, updated_at = time::now()")
+        .bind(("id", super::ids::metadata_id(key)))
         .bind(("key", key))
         .bind(("value", value))
         .await?;

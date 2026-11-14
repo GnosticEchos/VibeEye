@@ -25,6 +25,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("007_crawl_observability.surql"),
     ),
     ("008_incremental", include_str!("008_incremental.surql")),
+    ("009_compound_ids", include_str!("009_compound_ids.surql")),
 ];
 
 /// Run all pending migrations in order.
@@ -38,7 +39,6 @@ pub async fn run_all(db: &Surreal<Any>) -> Result<()> {
         DEFINE FIELD IF NOT EXISTS key ON db_metadata TYPE string ASSERT $value != NONE PERMISSIONS FULL;
         DEFINE FIELD IF NOT EXISTS value ON db_metadata TYPE string PERMISSIONS FULL;
         DEFINE FIELD IF NOT EXISTS updated_at ON db_metadata TYPE datetime DEFAULT time::now() PERMISSIONS FULL;
-        DEFINE INDEX IF NOT EXISTS idx_metadata_key ON db_metadata FIELDS key UNIQUE;
         "#,
         )
         .await?;
@@ -60,6 +60,8 @@ pub async fn run_all(db: &Surreal<Any>) -> Result<()> {
 }
 
 async fn get_version(db: &Surreal<Any>) -> Result<String> {
+    // WHERE key= (not the string-keyed ID) so pre-009 rows with random IDs
+    // are still found; 009 normalizes them.
     let mut result = db
         .query("SELECT `value` FROM db_metadata WHERE key = 'schema_version'")
         .await?;
@@ -68,11 +70,9 @@ async fn get_version(db: &Surreal<Any>) -> Result<String> {
 }
 
 async fn set_version(db: &Surreal<Any>, version: &str) -> Result<()> {
-    // SET must include `key`: UPSERT ... WHERE creates a fresh record when no
-    // match exists, and without `key` the insert violates the schema.
     let response = db
         .query(
-            "UPSERT db_metadata SET key = 'schema_version', value = $version, updated_at = time::now() WHERE key = 'schema_version'"
+            "UPSERT db_metadata:schema_version SET key = 'schema_version', value = $version, updated_at = time::now()"
         )
         .bind(("version", version))
         .await?;
@@ -92,7 +92,7 @@ mod tests {
             .await?;
         run_all(&db).await?;
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "008_incremental");
+        assert_eq!(get_version(&db).await?, "009_compound_ids");
         Ok(())
     }
 
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(get_version(&db).await?, "", "legacy DB has no version");
 
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "008_incremental");
+        assert_eq!(get_version(&db).await?, "009_compound_ids");
         Ok(())
     }
 
@@ -158,20 +158,21 @@ mod tests {
         let count = rows[0]["count"].as_u64().unwrap_or(0);
         assert_eq!(count, 1, "duplicates must be deduped by 006");
 
-        // Unique index now rejects duplicates.
-        let mut resp = db
-            .query(
-                "INSERT INTO chunk [{ `group`: 'g', page: page:p1, chunk_index: 0, \
-                 chunk_text: 'c', heading_path: [], embedding: [0.1], \
-                 model: 'm', dimensions: 1, created_at: time::now() }]",
-            )
-            .await?;
-        let errors = resp.take_errors();
-        assert!(
-            errors
-                .values()
-                .any(|e| e.to_string().contains("idx_chunk_unique")),
-            "duplicate insert must fail on idx_chunk_unique, got: {errors:?}"
+        // Post-009 uniqueness comes from the compound ID, not a unique index:
+        // upserting chunk:[page, 0] twice yields one record with that ID
+        // (the pre-009 random-ID chunk remains a separate legacy row).
+        let upsert = "UPSERT chunk:[page:p1, 0] SET `group` = 'g', page = page:p1, \
+             chunk_index = 0, chunk_text = 'c', heading_path = [], \
+             embedding = [0.1], model = 'm', dimensions = 1, \
+             created_at = time::now()";
+        db.query(upsert).await?.check()?;
+        db.query(upsert).await?.check()?;
+        let mut resp = db.query("SELECT count() FROM chunk GROUP ALL").await?;
+        let rows: Vec<serde_json::Value> = resp.take(0)?;
+        assert_eq!(
+            rows[0]["count"].as_u64().unwrap_or(0),
+            2,
+            "repeated compound-ID upsert must not duplicate"
         );
         Ok(())
     }

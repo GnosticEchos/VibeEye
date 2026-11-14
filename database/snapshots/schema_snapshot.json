@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "schema/01_pages.surql",
-      "hash": "6c95cb20c5d6fc0c63e822efa42a00f6bc6c3c1fbb16bc978b34093c0dc85db5"
+      "hash": "259dd32b6602319395f0580f63f4b794eeda31fbdfaceb994106e6affacc4c19"
     },
     {
       "path": "schema/02_relations.surql",
@@ -11,15 +11,15 @@
     },
     {
       "path": "schema/03_chunks.surql",
-      "hash": "e77233b0f6e6de0f7ab60d2cc085786aad6e4f30d795cc3878de172d9824bd3d"
+      "hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
     },
     {
       "path": "schema/04_observability.surql",
-      "hash": "d886026ab27cc71929304ca6644d6eb2c37f794f088a4dd5d9052107ea616821"
+      "hash": "8223d20b91faecbcc8e9d673ebb04c512d50739cc1a538abda1975ebae0904df"
     },
     {
       "path": "schema/05_metadata.surql",
-      "hash": "9e154353f53e94dc9c0915d73e3ec7f5e6373223060650e35ab3aba434f46a9f"
+      "hash": "075c8f2def4b069882f4e849229aacbae0e9d86f871ab2b21b8df67167d156b6"
     }
   ]
 }

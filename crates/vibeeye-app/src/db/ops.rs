@@ -61,25 +61,15 @@ fn extract_match_snippet(content: &str, query: &str, max_len: usize) -> String {
 impl DbClient {
     /// Insert or update a crawled page record.
     ///
-    /// Uses INSERT ... ON DUPLICATE KEY UPDATE for idempotent upserts.
-    /// The unique index `idx_url_group` ensures no duplicates on retry.
+    /// UPSERT by compound ID `page:[group, url]` — identity is the key itself,
+    /// so no unique index or duplicate-key handling is needed.
     pub async fn insert_page(&self, record: &PageRecord) -> Result<surrealdb::types::RecordId> {
-        let mut result = self
+        let id = super::ids::page_id(&record.group, &record.url);
+        let response = self
             .query(
-                "INSERT INTO page [{
-                    group: $group,
-                    url: $url,
-                    title: $title,
-                    content: $content,
-                    depth: $depth,
-                    format: $format,
-                    crawled_at: $crawled_at,
-                    meta: $meta,
-                    etag: $etag,
-                    last_modified: $last_modified,
-                    content_hash: $content_hash,
-                    pipeline_version: $pipeline_version
-                }] ON DUPLICATE KEY UPDATE
+                "UPSERT $id SET
+                    `group` = $group,
+                    url = $url,
                     title = $title,
                     content = $content,
                     depth = $depth,
@@ -91,6 +81,7 @@ impl DbClient {
                     content_hash = $content_hash,
                     pipeline_version = $pipeline_version",
             )
+            .bind(("id", id.clone()))
             .bind(("group", record.group.clone()))
             .bind(("url", record.url.clone()))
             .bind(("title", record.title.clone()))
@@ -104,20 +95,14 @@ impl DbClient {
             .bind(("content_hash", record.content_hash.clone()))
             .bind(("pipeline_version", record.pipeline_version.clone()))
             .await?;
-        let raw: Vec<serde_json::Value> = result.take(0)?;
-        raw.into_iter()
-            .next()
-            .and_then(|v| {
-                let id_str = v["id"].as_str()?;
-                surrealdb::types::RecordId::parse_simple(id_str).ok()
-            })
-            .ok_or_else(|| anyhow::anyhow!("page not found after insert"))
+        response.check()?;
+        Ok(id)
     }
 
-    /// Batch insert or update multiple page records in a single query.
+    /// Batch upsert multiple page records in a single query.
     ///
-    /// Uses INSERT ... ON DUPLICATE KEY UPDATE for idempotent upserts.
-    /// Returns a map from URL to RecordId for link insertion.
+    /// UPSERT by compound ID `page:[group, url]`; the URL-to-ID map is
+    /// computed client-side, so no rows need to be read back.
     pub async fn insert_pages_batch(
         &self,
         records: &[PageRecord],
@@ -126,23 +111,24 @@ impl DbClient {
             return Ok(std::collections::HashMap::new());
         }
 
-        let mut parts = Vec::with_capacity(records.len());
+        let mut statements = Vec::with_capacity(records.len());
         for (i, _) in records.iter().enumerate() {
-            parts.push(format!(
-                "{{ group: $group{i}, url: $url{i}, title: $title{i}, \
-                 content: $content{i}, depth: $depth{i}, format: $format{i}, \
-                 crawled_at: $crawled_at{i}, meta: $meta{i}, etag: $etag{i},                  last_modified: $last_modified{i}, content_hash: $content_hash{i},                  pipeline_version: $pipeline_version{i} }}"
+            statements.push(format!(
+                "UPSERT $id{i} SET `group` = $group{i}, url = $url{i}, \
+                 title = $title{i}, content = $content{i}, depth = $depth{i}, \
+                 format = $format{i}, crawled_at = $crawled_at{i}, meta = $meta{i}, \
+                 etag = $etag{i}, last_modified = $last_modified{i}, \
+                 content_hash = $content_hash{i}, \
+                 pipeline_version = $pipeline_version{i}"
             ));
         }
-        let sql = format!(
-            "INSERT INTO page [{}] ON DUPLICATE KEY UPDATE \
-             title = $input.title, content = $input.content, \
-             depth = $input.depth, format = $input.format, \
-             crawled_at = $input.crawled_at, meta = $input.meta,              etag = $input.etag, last_modified = $input.last_modified,              content_hash = $input.content_hash, pipeline_version = $input.pipeline_version",
-            parts.join(", ")
-        );
+        let sql = statements.join(";");
         let mut query = self.query(&sql);
+        let mut map = std::collections::HashMap::with_capacity(records.len());
         for (i, record) in records.iter().enumerate() {
+            let id = super::ids::page_id(&record.group, &record.url);
+            map.insert(record.url.clone(), id.clone());
+            query = query.bind((format!("id{i}"), id));
             query = query.bind((format!("group{i}"), record.group.clone()));
             query = query.bind((format!("url{i}"), record.url.clone()));
             query = query.bind((format!("title{i}"), record.title.clone()));
@@ -159,17 +145,8 @@ impl DbClient {
                 record.pipeline_version.clone(),
             ));
         }
-        let raw: Vec<serde_json::Value> = query.await?.take(0)?;
-
-        let mut map = std::collections::HashMap::new();
-        for v in raw {
-            if let Some(url) = v.get("url").and_then(|u| u.as_str())
-                && let Some(id_str) = v.get("id").and_then(|i| i.as_str())
-                && let Ok(id) = surrealdb::types::RecordId::parse_simple(id_str)
-            {
-                map.insert(url.to_string(), id);
-            }
-        }
+        let response = query.await?;
+        response.check()?;
         Ok(map)
     }
 
@@ -334,32 +311,20 @@ impl DbClient {
         Ok(())
     }
 
-    /// Resolve URLs to existing page record IDs within a group.
+    /// Resolve URLs to page record IDs within a group.
+    ///
+    /// IDs are deterministic (`page:[group, url]`), so this is pure
+    /// client-side construction — no query is issued. The page may not
+    /// exist yet; callers use the IDs for RELATE/UPSERT targets.
     pub async fn resolve_page_ids(
         &self,
         group: &str,
         urls: &[String],
     ) -> Result<std::collections::HashMap<String, surrealdb::types::RecordId>> {
-        let mut map = std::collections::HashMap::new();
-        if urls.is_empty() {
-            return Ok(map);
-        }
-        let mut resp = self
-            .query("SELECT url, id FROM page WHERE `group` = $group AND url IN $urls")
-            .bind(("group", group.to_string()))
-            .bind(("urls", urls.to_vec()))
-            .await?;
-        let raw: Vec<serde_json::Value> = resp.take(0)?;
-        for v in raw {
-            if let (Some(url), Some(id_str)) = (
-                v.get("url").and_then(|u| u.as_str()),
-                v.get("id").and_then(|i| i.as_str()),
-            ) && let Ok(id) = surrealdb::types::RecordId::parse_simple(id_str)
-            {
-                map.insert(url.to_string(), id);
-            }
-        }
-        Ok(map)
+        Ok(urls
+            .iter()
+            .map(|u| (u.clone(), super::ids::page_id(group, u)))
+            .collect())
     }
 
     /// Resolve page record IDs back to URLs (for error messages).
@@ -375,17 +340,16 @@ impl DbClient {
             return Ok(map);
         }
         let mut resp = self
-            .query("SELECT id, url FROM page WHERE id IN $ids")
+            .query("SELECT `group`, url FROM page WHERE id IN $ids")
             .bind(("ids", ids))
             .await?;
         let raw: Vec<serde_json::Value> = resp.take(0)?;
         for v in raw {
-            if let (Some(id_str), Some(url)) = (
-                v.get("id").and_then(|i| i.as_str()),
+            if let (Some(group), Some(url)) = (
+                v.get("group").and_then(|g| g.as_str()),
                 v.get("url").and_then(|u| u.as_str()),
-            ) && let Ok(id) = surrealdb::types::RecordId::parse_simple(id_str)
-            {
-                map.insert(id, url.to_string());
+            ) {
+                map.insert(super::ids::page_id(group, url), url.to_string());
             }
         }
         Ok(map)
@@ -406,11 +370,10 @@ impl DbClient {
         let mut statements = Vec::with_capacity(results.len());
         for (i, _) in results.iter().enumerate() {
             statements.push(format!(
-                "UPSERT crawl_url SET `group` = $group{i}, url = $url{i}, \
+                "UPSERT $id{i} SET `group` = $group{i}, url = $url{i}, \
                  depth = $depth{i}, http_status = $status{i}, error = $error{i}, \
                  backend = $backend{i}, index_status = $index_status{i}, \
-                 page = $page{i}, job = $job{i}, last_seen = time::now() \
-                 WHERE `group` = $group{i} AND url = $url{i}"
+                 page = $page{i}, job = $job{i}, last_seen = time::now()"
             ));
         }
         let sql = statements.join(";");
@@ -418,6 +381,7 @@ impl DbClient {
         for (i, r) in results.iter().enumerate() {
             let failed = r.error.is_some();
             query = query
+                .bind((format!("id{i}"), super::ids::crawl_url_id(group, &r.url)))
                 .bind((format!("group{i}"), group.to_string()))
                 .bind((format!("url{i}"), r.url.clone()))
                 .bind((format!("depth{i}"), r.depth as i64))
@@ -437,6 +401,7 @@ impl DbClient {
     }
 
     /// Create a crawl_job record (status running) and return its ID.
+    /// ULID key keeps job history time-sorted.
     pub async fn begin_crawl_job(
         &self,
         group: &str,
@@ -444,7 +409,7 @@ impl DbClient {
     ) -> Result<surrealdb::types::RecordId> {
         let mut resp = self
             .query(
-                "CREATE crawl_job SET `group` = $group, seed_url = $seed_url, \
+                "CREATE crawl_job:ulid() SET `group` = $group, seed_url = $seed_url, \
                  status = 'running'",
             )
             .bind(("group", group.to_string()))
@@ -526,11 +491,9 @@ impl DbClient {
 }
 
 #[cfg(feature = "embeddings")]
-/// A BM25 candidate page (ID-keyed; URLs are display-only).
+/// A BM25 candidate page (ID-keyed; URLs are display and fusion keys).
 struct PageHit {
     id: surrealdb::types::RecordId,
-    /// Canonical string form (as serialized by the DB) — the fusion key.
-    id_str: String,
     url: String,
     title: Option<String>,
     score: f64,
@@ -554,18 +517,23 @@ impl DbClient {
             return Ok(());
         }
 
-        let mut parts = Vec::with_capacity(chunks.len());
+        let mut statements = Vec::with_capacity(chunks.len());
         for (i, _) in chunks.iter().enumerate() {
-            parts.push(format!(
-                "{{ group: $group{i}, page: $page{i}, chunk_index: $chunk_index{i}, \
-                 chunk_text: $chunk_text{i}, heading_path: $heading_path{i}, \
-                 embedding: $embedding{i}, model: $model{i}, \
-                 dimensions: $dimensions{i}, created_at: $created_at{i} }}"
+            statements.push(format!(
+                "UPSERT $id{i} SET `group` = $group{i}, page = $page{i}, \
+                 chunk_index = $chunk_index{i}, chunk_text = $chunk_text{i}, \
+                 heading_path = $heading_path{i}, embedding = $embedding{i}, \
+                 model = $model{i}, dimensions = $dimensions{i}, \
+                 created_at = $created_at{i}"
             ));
         }
-        let sql = format!("INSERT INTO chunk [{}]", parts.join(", "));
+        let sql = statements.join(";");
         let mut query = self.query(&sql);
         for (i, chunk) in chunks.iter().enumerate() {
+            query = query.bind((
+                format!("id{i}"),
+                super::ids::chunk_id(&chunk.page, chunk.chunk_index as i64),
+            ));
             query = query.bind((format!("group{i}"), chunk.group.clone()));
             query = query.bind((format!("page{i}"), chunk.page.clone()));
             query = query.bind((format!("chunk_index{i}"), chunk.chunk_index));
@@ -586,10 +554,14 @@ impl DbClient {
     }
 
     /// Delete all chunks for a specific page.
+    ///
+    /// Chunk IDs are `chunk:[page_id, chunk_index]`, so this is a prefix
+    /// range delete over the primary key — no secondary index needed.
     pub async fn delete_chunks_for_page(&self, page_id: &surrealdb::types::RecordId) -> Result<()> {
         let response = self
-            .query("DELETE chunk WHERE page = $page_id")
+            .query("DELETE chunk:[$page_id, 0]..=[$page_id, $max]")
             .bind(("page_id", page_id.clone()))
+            .bind(("max", i64::MAX))
             .await?;
         response.check()?;
         Ok(())
@@ -606,24 +578,32 @@ impl DbClient {
         if chunks.is_empty() {
             return self.delete_chunks_for_page(page_id).await;
         }
-        let mut parts = Vec::with_capacity(chunks.len());
+        let mut statements = Vec::with_capacity(chunks.len());
         for (i, _) in chunks.iter().enumerate() {
-            parts.push(format!(
-                "{{ group: $group{i}, page: $page{i}, chunk_index: $chunk_index{i}, \
-                 chunk_text: $chunk_text{i}, heading_path: $heading_path{i}, \
-                 embedding: $embedding{i}, model: $model{i}, \
-                 dimensions: $dimensions{i}, created_at: $created_at{i} }}"
+            statements.push(format!(
+                "UPSERT $id{i} SET `group` = $group{i}, page = $page{i}, \
+                 chunk_index = $chunk_index{i}, chunk_text = $chunk_text{i}, \
+                 heading_path = $heading_path{i}, embedding = $embedding{i}, \
+                 model = $model{i}, dimensions = $dimensions{i}, \
+                 created_at = $created_at{i}"
             ));
         }
         let sql = format!(
             "BEGIN;
-             DELETE chunk WHERE page = $page_id;
-             INSERT INTO chunk [{}];
+             DELETE chunk:[$page_id, 0]..=[$page_id, $max];
+             {};
              COMMIT;",
-            parts.join(", ")
+            statements.join(";")
         );
-        let mut query = self.query(&sql).bind(("page_id", page_id.clone()));
+        let mut query = self
+            .query(&sql)
+            .bind(("page_id", page_id.clone()))
+            .bind(("max", i64::MAX));
         for (i, chunk) in chunks.iter().enumerate() {
+            query = query.bind((
+                format!("id{i}"),
+                super::ids::chunk_id(&chunk.page, chunk.chunk_index as i64),
+            ));
             query = query.bind((format!("group{i}"), chunk.group.clone()));
             query = query.bind((format!("page{i}"), chunk.page.clone()));
             query = query.bind((format!("chunk_index{i}"), chunk.chunk_index));
@@ -747,34 +727,34 @@ impl DbClient {
         let mut best_per_page: std::collections::HashMap<String, (f64, serde_json::Value)> =
             std::collections::HashMap::new();
         for v in &vec_raw {
-            let Some(pid) = v["page_id"].as_str() else {
+            let Some(url) = v["page_url"].as_str() else {
                 continue;
             };
             let dist = v["vector_distance"].as_f64().unwrap_or(f64::MAX);
-            match best_per_page.get(pid) {
+            match best_per_page.get(url) {
                 Some((d, _)) if *d <= dist => {}
                 _ => {
-                    best_per_page.insert(pid.to_string(), (dist, v.clone()));
+                    best_per_page.insert(url.to_string(), (dist, v.clone()));
                 }
             }
         }
         tracing::debug!(vector_pages = best_per_page.len(), "vector path done");
         let mut vec_ranked: Vec<(&String, f64)> = best_per_page
             .iter()
-            .map(|(pid, (d, _))| (pid, *d))
+            .map(|(url, (d, _))| (url, *d))
             .collect();
         vec_ranked.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
-        // RRF fusion over page record IDs.
+        // RRF fusion over page URLs (stable across ID string formats).
         let mut fused: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
         for (rank, hit) in bm25_hits.iter().enumerate() {
-            *fused.entry(hit.id_str.clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
+            *fused.entry(hit.url.clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
         }
-        for (rank, (pid, _)) in vec_ranked.iter().enumerate() {
-            *fused.entry((*pid).clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
+        for (rank, (url, _)) in vec_ranked.iter().enumerate() {
+            *fused.entry((*url).clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
         }
-        let bm25_by_id: std::collections::HashMap<String, &PageHit> =
-            bm25_hits.iter().map(|h| (h.id_str.clone(), h)).collect();
+        let bm25_by_url: std::collections::HashMap<String, &PageHit> =
+            bm25_hits.iter().map(|h| (h.url.clone(), h)).collect();
         let mut ranked: Vec<(String, f64)> = fused.into_iter().collect();
         ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         ranked.truncate(limit);
@@ -783,9 +763,9 @@ impl DbClient {
         // first chunk (BM25-only hits).
         let mut results = Vec::new();
         let mut expand_keys: Vec<(String, i32)> = Vec::new();
-        for (pid, _rrf) in ranked {
+        for (url, _rrf) in ranked {
             let (url, title, chunk_text, chunk_index, vdist) =
-                if let Some((dist, v)) = best_per_page.get(&pid) {
+                if let Some((dist, v)) = best_per_page.get(&url) {
                     (
                         v["page_url"].as_str().unwrap_or("").to_string(),
                         v["page_title"].as_str().map(|t| t.to_string()),
@@ -793,7 +773,7 @@ impl DbClient {
                         v["chunk_index"].as_i64().unwrap_or(0) as i32,
                         Some(*dist),
                     )
-                } else if let Some(hit) = bm25_by_id.get(&pid) {
+                } else if let Some(hit) = bm25_by_url.get(&url) {
                     // BM25-only page: hydrate its first chunk.
                     let first = self
                         .first_chunk_text(group, &hit.url)
@@ -906,12 +886,12 @@ impl DbClient {
         limit: usize,
     ) -> Result<Vec<serde_json::Value>> {
         let sql = if group.is_some() {
-            "SELECT id, url, title, search::score(0) AS score
+            "SELECT `group`, url, title, search::score(0) AS score
              FROM page WHERE `group` = $group AND content @@ $query
              ORDER BY score DESC LIMIT $limit"
                 .to_string()
         } else {
-            "SELECT id, url, title, search::score(0) AS score
+            "SELECT `group`, url, title, search::score(0) AS score
              FROM page WHERE content @@ $query
              ORDER BY score DESC LIMIT $limit"
                 .to_string()
@@ -932,15 +912,12 @@ impl DbClient {
             let Some(url) = v["url"].as_str() else {
                 continue;
             };
-            let Some(id_str) = v["id"].as_str() else {
+            let Some(group) = v["group"].as_str() else {
                 continue;
             };
-            let Ok(id) = surrealdb::types::RecordId::parse_simple(id_str) else {
-                continue;
-            };
+            let id = super::ids::page_id(group, url);
             hits.push(PageHit {
                 id,
-                id_str: id_str.to_string(),
                 url: url.to_string(),
                 title: v["title"].as_str().map(|t| t.to_string()),
                 score: v["score"].as_f64().unwrap_or(0.0),

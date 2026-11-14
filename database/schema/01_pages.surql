@@ -18,6 +18,6 @@ DEFINE FIELD IF NOT EXISTS last_modified ON page TYPE none | string PERMISSIONS 
 DEFINE FIELD IF NOT EXISTS content_hash ON page TYPE none | string PERMISSIONS FULL;
 DEFINE FIELD IF NOT EXISTS pipeline_version ON page TYPE none | string PERMISSIONS FULL;
 
-DEFINE INDEX IF NOT EXISTS idx_url_group ON page FIELDS url, `group` UNIQUE;
-DEFINE INDEX IF NOT EXISTS idx_page_group ON page FIELDS `group`;
+-- Pages use compound IDs: page:[group, url]. Identity is the primary key,
+-- so no unique index is needed; group scans are prefix ranges on the ID.
 DEFINE INDEX IF NOT EXISTS idx_content ON page FIELDS content FULLTEXT ANALYZER doc_analyzer BM25(1.2,0.75);

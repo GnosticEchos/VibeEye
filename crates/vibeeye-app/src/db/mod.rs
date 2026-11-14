@@ -5,6 +5,7 @@
 
 pub mod client;
 pub mod export;
+pub mod ids;
 pub mod import;
 pub mod migrations;
 pub mod models;

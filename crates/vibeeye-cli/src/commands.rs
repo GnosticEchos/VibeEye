@@ -509,6 +509,7 @@ async fn import_command(source: PathBuf, group: String) -> Result<()> {
 
     let client = DbClient::connect(&db_url()).await?;
     client.use_ns_db("vibeeye", "crawl").await?;
+    client.bootstrap().await?;
 
     let source = if source.extension().and_then(|e| e.to_str()) == Some("surql") {
         vibeeye_app::db::import::ImportSource::SurqlFile(&source)
@@ -529,6 +530,7 @@ async fn export_command(target: PathBuf, group: Option<String>) -> Result<()> {
 
     let client = DbClient::connect(&db_url()).await?;
     client.use_ns_db("vibeeye", "crawl").await?;
+    client.bootstrap().await?;
 
     let mut file = std::fs::File::create(&target)?;
 
@@ -550,6 +552,9 @@ async fn db_command(command: DbCommands) -> Result<()> {
 
     let client = DbClient::connect(&db_url()).await?;
     client.use_ns_db("vibeeye", "crawl").await?;
+    // Bootstrap so `db` subcommands work against a fresh/reset database
+    // (migrations create any missing tables).
+    client.bootstrap().await?;
 
     match command {
         DbCommands::List => db_list(&client).await,
@@ -786,10 +791,9 @@ mod tests {
         async fn test_export_command_single_group() -> Result<()> {
             let client = setup_db().await?;
             let mut buf = Vec::new();
-            vibeeye_app::db::export::export_group(&client, "test", &mut buf).await?;
-            let output = String::from_utf8(buf).unwrap();
-            assert!(output.contains("-- vibeeye-export v1"));
-            assert!(output.contains("-- group: test"));
+            // Empty/unknown groups are an error, not a silent empty file.
+            let err = vibeeye_app::db::export::export_group(&client, "test", &mut buf).await;
+            assert!(err.is_err(), "exporting a group with no pages must fail");
             Ok(())
         }
     }

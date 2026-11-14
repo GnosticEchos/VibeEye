@@ -10,7 +10,7 @@ use std::io::Write;
 
 use super::DbClient;
 
-const EXPORT_VERSION: &str = "vibeeye-export v1";
+const EXPORT_VERSION: &str = "vibeeye-export v2";
 const PAGE_SIZE: usize = 1000;
 
 /// Exports a group's data as `CREATE` statements (no schema).
@@ -48,7 +48,8 @@ async fn export_pages(db: &DbClient, group: &str, writer: &mut (dyn Write + Send
     loop {
         let pages: Vec<serde_json::Value> = db
             .query(
-                "SELECT url, title, content, depth, format, crawled_at, meta \
+                "SELECT url, title, content, depth, format, crawled_at, meta, \
+                 etag, last_modified, content_hash, pipeline_version \
                  FROM page WHERE `group` = $group ORDER BY id LIMIT $limit START $offset",
             )
             .bind(("group", group.to_string()))
@@ -74,11 +75,22 @@ async fn export_pages(db: &DbClient, group: &str, writer: &mut (dyn Write + Send
                 v => serde_json::to_string(v).unwrap_or_else(|_| "NONE".to_string()),
             };
 
+            let opt_str = |v: &serde_json::Value| match v.as_str() {
+                Some(s) => format!("'{}'", escape_string(s)),
+                None => "NONE".to_string(),
+            };
+            let etag = opt_str(&page["etag"]);
+            let last_modified = opt_str(&page["last_modified"]);
+            let content_hash = opt_str(&page["content_hash"]);
+            let pipeline_version = opt_str(&page["pipeline_version"]);
+
             writeln!(
                 writer,
-                "CREATE page SET `group` = '{group}', url = '{url}', title = '{title}', \
+                "UPSERT page:['{group}', '{url}'] SET `group` = '{group}', url = '{url}', title = '{title}', \
                  content = '{content}', depth = {depth}, format = '{format}', \
-                 crawled_at = d'{crawled_at}', meta = {meta};",
+                 crawled_at = d'{crawled_at}', meta = {meta}, etag = {etag}, \
+                 last_modified = {last_modified}, content_hash = {content_hash}, \
+                 pipeline_version = {pipeline_version};",
             )?;
         }
     }
@@ -93,7 +105,8 @@ async fn export_links(db: &DbClient, group: &str, writer: &mut (dyn Write + Send
         let links: Vec<serde_json::Value> = db
             .query(
                 "SELECT in.url AS from_url, out.url AS to_url, anchor_text, discovered_at \
-                 FROM discovered WHERE `group` = $group ORDER BY id LIMIT $limit START $offset",
+                 FROM discovered WHERE `group` = $group AND in.url IS NOT NONE AND out.url IS NOT NONE \
+                 ORDER BY id LIMIT $limit START $offset",
             )
             .bind(("group", group.to_string()))
             .bind(("limit", PAGE_SIZE as i64))
@@ -115,18 +128,16 @@ async fn export_links(db: &DbClient, group: &str, writer: &mut (dyn Write + Send
             };
             let discovered_at = link["discovered_at"].as_str().unwrap_or("");
 
+            // Guarded RELATE: re-import skips edges that already exist
+            // (idx_discovered_unique on in/out) instead of failing.
             writeln!(
                 writer,
-                "LET $from = array::first(SELECT VALUE id FROM page WHERE url = '{from_url}' AND `group` = '{group}');",
-            )?;
-            writeln!(
-                writer,
-                "LET $to = array::first(SELECT VALUE id FROM page WHERE url = '{to_url}' AND `group` = '{group}');",
-            )?;
-            writeln!(
-                writer,
-                "RELATE $from->discovered->$to SET `group` = '{group}', anchor_text = {anchor}, \
-                 discovered_at = d'{discovered_at}';",
+                "IF array::is_empty(SELECT VALUE id FROM discovered \
+                 WHERE in = page:['{group}', '{from_url}'] AND out = page:['{group}', '{to_url}']) {{ \
+                 RELATE page:['{group}', '{from_url}']->discovered->page:['{group}', '{to_url}'] \
+                 SET `group` = '{group}', anchor_text = {anchor}, \
+                 discovered_at = d'{discovered_at}'; \
+                 }};",
             )?;
         }
     }
@@ -167,8 +178,8 @@ async fn export_chunks(db: &DbClient, group: &str, writer: &mut (dyn Write + Sen
 
             writeln!(
                 writer,
-                "CREATE chunk SET `group` = '{group}', \
-                 page = array::first(SELECT VALUE id FROM page WHERE url = '{page_url}' AND `group` = '{group}'), \
+                "UPSERT chunk:[page:['{group}', '{page_url}'], {chunk_index}] SET `group` = '{group}', \
+                 page = page:['{group}', '{page_url}'], \
                  chunk_index = {chunk_index}, chunk_text = '{chunk_text}', \
                  heading_path = {heading_path}, embedding = {embedding}, model = '{model}', \
                  dimensions = {dimensions}, created_at = d'{created_at}';",
@@ -277,7 +288,7 @@ mod tests {
         let mut buf: Vec<u8> = Vec::new();
         export_group(&src, "g", &mut buf).await?;
         let exported = String::from_utf8(buf)?;
-        assert!(exported.contains("-- vibeeye-export v1"));
+        assert!(exported.contains("-- vibeeye-export v2"));
         assert!(exported.contains("https://x/a"));
 
         // Import into a fresh database.
