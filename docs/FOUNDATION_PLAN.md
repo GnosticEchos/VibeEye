@@ -264,6 +264,15 @@ expected rankings.
 - [ ] Error taxonomy cleanup (stop collapsing into `InvalidInput(String)`).
 - [ ] Doc reconciliation: Servo version badges, "single code path" scope, defaults.
 - [ ] Evaluate SurrealKit for schema sync/static checks/rollouts.
+      **ADOPTED 2026-11-14** (surrealkit 1.0.0-rc.1): `database/schema/*.surql`
+      is now the declarative source of truth; prod DB baselined
+      (`rollout baseline`, 66 managed objects, zero-step plan confirms parity).
+      Future schema changes: edit schema files → `rollout plan` → review
+      manifest → `rollout start/complete`. App-side `bootstrap()` migrations
+      remain the runtime path for embedded/test databases (mem://). Known
+      upstream issue: `sync` shadow-simulation fails on `TYPE any` field
+      redefinition (rc.1); use `rollout`/`apply` instead.
+      Next: compound record IDs as the first real rollout.
 - [ ] Evaluate `embedding_space` design only when multi-model is a real requirement.
 
 ---

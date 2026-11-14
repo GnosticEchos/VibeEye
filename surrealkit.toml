@@ -1,0 +1,8 @@
+# SurrealKit project config for VibeEye's crawl database.
+# Targets: `local` mirrors the dev server; production rollouts use explicit
+# flags. See docs/FOUNDATION_PLAN.md (SurrealKit adoption).
+
+[target.local]
+host = "http://127.0.0.1:8003"
+ns = "vibeeye"
+db = "crawl"

@@ -1,0 +1,7 @@
+id = "20261114010118__schema_rollout"
+name = "schema_rollout"
+source_schema_hash = "8c2c705ea27919896d9376529d1631539f3d4969a1a95e5e9f1ed9d4f06da33f"
+target_schema_hash = "8c2c705ea27919896d9376529d1631539f3d4969a1a95e5e9f1ed9d4f06da33f"
+compatibility = "phased"
+renames = []
+steps = []
