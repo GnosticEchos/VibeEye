@@ -128,7 +128,18 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
 
         let result = match validator.validate(&capture) {
             Ok(()) => {
-                let r = crate::crawl::extract_and_build(&url, 0, capture, opts.format, None);
+                // Edge persistence: extract links from the (possibly
+                // re-rendered) HTML so `discovered` relations are recorded,
+                // same as the Servo path.
+                let page_url = url::Url::parse(&capture.url)
+                    .unwrap_or_else(|_| url::Url::parse("http://localhost").unwrap());
+                let links: Vec<String> = crate::crawl::extract_links(&capture.html, &page_url)
+                    .iter()
+                    .map(|l| crate::crawl::normalize_url(l))
+                    .filter(|l| !opts.same_origin || crate::crawl::is_same_origin(l, &page_url))
+                    .collect();
+                let mut r = crate::crawl::extract_and_build(&url, 0, capture, opts.format, None);
+                r.links = links;
                 if r.error.is_none() {
                     successful += 1;
                 } else {
