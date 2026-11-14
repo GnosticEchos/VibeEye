@@ -5,7 +5,7 @@
 //! diff cleanly. Importing a file into a group other than the exported one is
 //! rejected by `import_surql`.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use std::io::Write;
 
 use super::DbClient;
@@ -19,6 +19,14 @@ pub async fn export_group(
     group: &str,
     writer: &mut (dyn Write + Send),
 ) -> Result<()> {
+    let count: Option<i64> = db
+        .query("SELECT VALUE count() FROM ONLY (SELECT 1 FROM page WHERE `group` = $group LIMIT 1) GROUP ALL")
+        .bind(("group", group.to_string()))
+        .await?
+        .take(0)?;
+    if count.unwrap_or(0) == 0 {
+        bail!("group '{group}' has no pages (does it exist? check `vibe-eye db list`)");
+    }
     writeln!(writer, "-- {EXPORT_VERSION}")?;
     writeln!(writer, "-- group: {group}")?;
     export_pages(db, group, writer).await?;
