@@ -86,30 +86,21 @@ impl BrowserSession {
         // Initialize metrics if needed
         let metrics = GLOBAL_METRICS.get_or_init(|| std::sync::Mutex::new(EngineMetrics::new()));
 
-        // Check if we should restart the engine
+        // Servo cannot be re-initialised in-process (servo-config Opts is a
+        // global OnceLock — a second init panics with "Already initialized").
+        // Restart thresholds are therefore advisory: we log health, but the
+        // engine lives for the whole process. Long crawls should rely on
+        // incremental re-crawl across process invocations instead.
         {
             let mut m = metrics.lock().unwrap();
             m.update_memory();
             let restart_reason = m.should_restart(&thresholds);
-
             if restart_reason.should_restart() {
-                info!(
+                tracing::warn!(
                     reason = restart_reason.description(),
                     health_score = m.health_score(&thresholds),
-                    "Triggering intelligent engine restart"
+                    "Engine health thresholds crossed (in-process restart unsupported; continuing)"
                 );
-
-                // Drop existing engine if present
-                if let Some(mutex) = GLOBAL_ENGINE.get()
-                    && let Ok(mut guard) = mutex.lock()
-                    && let Some(old_engine) = guard.take()
-                {
-                    drop(old_engine);
-                }
-
-                // Reset metrics
-                *m = EngineMetrics::new();
-                TOTAL_RESTARTS.fetch_add(1, Ordering::Relaxed);
             }
         }
 
@@ -155,9 +146,9 @@ impl BrowserSession {
         Ok(session)
     }
 
-    /// Mid-job health check: if metrics cross the restart thresholds, return
-    /// the engine to the pool and re-borrow (the creation path performs the
-    /// actual restart). Safe to call periodically during long jobs.
+    /// Mid-job health check. Servo cannot be restarted in-process (global
+    /// Opts OnceLock), so this only logs when thresholds are crossed; the
+    /// engine stays alive for the process lifetime.
     pub async fn restart_if_unhealthy(&mut self) -> Result<()> {
         if is_test_mode() || self.engine.is_none() {
             return Ok(());
@@ -170,20 +161,9 @@ impl BrowserSession {
                 g.should_restart(&self.thresholds).should_restart()
             })
             .unwrap_or(false);
-        if !should_restart {
-            return Ok(());
+        if should_restart {
+            tracing::warn!("engine unhealthy (in-process restart unsupported; continuing)");
         }
-        info!("restarting engine mid-job (health thresholds crossed)");
-        // Return the engine, then re-borrow; with_thresholds resets metrics
-        // and builds a fresh engine.
-        if let Some(engine) = self.engine.take()
-            && let Some(mutex) = GLOBAL_ENGINE.get()
-            && let Ok(mut guard) = mutex.lock()
-        {
-            *guard = Some(engine);
-        }
-        let mut fresh = Self::with_thresholds(self.thresholds.clone())?;
-        self.engine = fresh.engine.take();
         Ok(())
     }
 
