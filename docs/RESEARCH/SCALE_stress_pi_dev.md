@@ -1,4 +1,4 @@
-# Scale stress test — pi_dev (16,150 pages / 112,069 chunks / 12,780 edges)
+# Scale stress test — pi_dev (16,150 pages / 112,069 chunks / 122,431 edges)
 
 Dataset: pi.dev crawl interrupted at 16,150 pages (96% near-duplicate
 `/models` catalog pages — provider × model combinatorial URLs). Used as a
@@ -29,6 +29,10 @@ startup + ~30ms query embedding):
    (see HYBRID_bakeoff.md), ~3x faster at scale, and degrades gracefully
    (vector path still answers when BM25 finds nothing — cascade returns
    empty).
+6. **`db reset <group>` failed on large groups**: one transaction over
+   112k chunks → "failed transaction". Now batched (5k/round), looping on
+   remaining count (SurrealDB 4.0 `DELETE` returns an empty result set, so
+   deleted-row counting doesn't work).
 
 ## Data-quality note (pi_dev)
 

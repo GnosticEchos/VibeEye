@@ -60,25 +60,38 @@ impl DbClient {
     }
 
     /// Remove all data for a specific group.
+    ///
+    /// Batched deletes (5k rows/round): a single transaction over a large
+    /// group (16k pages / 112k chunks) fails with "failed transaction" on
+    /// SurrealDB 4.0. Each batch commits independently; re-running after a
+    /// failure is safe (deletes are idempotent).
     pub async fn reset_group(&self, group: &str) -> Result<()> {
-        // Use indexed SELECT subqueries because DELETE WHERE does not use
-        // indexes as of SurrealDB v3 (fixed planned for v2.3.0+).
-        // Chunk deletion is unconditional: a SurrealDB-only build can still
-        // operate on a database that already contains chunks.
-        let response = self
-            .inner
-            .query(
-                "BEGIN;
-                 DELETE (SELECT id FROM page WHERE `group` = $group);
-                 DELETE (SELECT id FROM discovered WHERE `group` = $group);
-                 DELETE (SELECT id FROM chunk WHERE `group` = $group);
-                 DELETE (SELECT id FROM crawl_url WHERE `group` = $group);
-                 DELETE (SELECT id FROM crawl_job WHERE `group` = $group);
-                 COMMIT;",
-            )
-            .bind(("group", group.to_string()))
-            .await?;
-        response.check()?;
+        const BATCH: i64 = 5000;
+        for table in ["chunk", "discovered", "crawl_url", "page", "crawl_job"] {
+            loop {
+                // SurrealDB 4.0: DELETE returns an empty result, so loop on
+                // the remaining count, not on deleted rows.
+                let resp = self
+                    .inner
+                    .query(format!(
+                        "DELETE (SELECT id FROM {table} WHERE `group` = $group LIMIT {BATCH});"
+                    ))
+                    .bind(("group", group.to_string()))
+                    .await?;
+                resp.check()?;
+                let mut resp = self
+                    .inner
+                    .query(format!(
+                        "SELECT VALUE count() FROM ONLY (SELECT 1 FROM {table} WHERE `group` = $group LIMIT 1) GROUP ALL"
+                    ))
+                    .bind(("group", group.to_string()))
+                    .await?;
+                let remaining: Option<i64> = resp.take(0)?;
+                if remaining.unwrap_or(0) == 0 {
+                    break;
+                }
+            }
+        }
         Ok(())
     }
 
