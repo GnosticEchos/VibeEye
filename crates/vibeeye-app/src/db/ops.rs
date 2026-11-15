@@ -801,15 +801,26 @@ impl DbClient {
 
     /// First chunk text of a page (for BM25-only RRF hits).
     async fn first_chunk_text(&self, group: Option<&str>, url: &str) -> Result<String> {
-        let sql = if group.is_some() {
-            "SELECT chunk_text FROM chunk WHERE page.url = $url AND `group` = $group              ORDER BY chunk_index LIMIT 1"
-        } else {
-            "SELECT chunk_text FROM chunk WHERE page.url = $url ORDER BY chunk_index LIMIT 1"
-        };
-        let mut q = self.query(sql).bind(("url", url.to_string()));
+        // With a group, chunk 0 is a direct key fetch: chunk:[page_id, 0].
         if let Some(g) = group {
-            q = q.bind(("group", g.to_string()));
+            let pid = super::ids::page_id(g, url);
+            let cid = super::ids::chunk_id(&pid, 0);
+            let mut resp = self
+                .query("SELECT chunk_text FROM $id")
+                .bind(("id", cid))
+                .await?;
+            let raw: Vec<serde_json::Value> = resp.take(0)?;
+            return Ok(raw
+                .first()
+                .and_then(|v| v["chunk_text"].as_str())
+                .unwrap_or_default()
+                .to_string());
         }
+        let q = self
+            .query(
+                "SELECT chunk_text FROM chunk WHERE page.url = $url ORDER BY chunk_index LIMIT 1",
+            )
+            .bind(("url", url.to_string()));
         let mut resp = q.await?;
         let raw: Vec<serde_json::Value> = resp.take(0)?;
         Ok(raw
@@ -938,25 +949,40 @@ impl DbClient {
         if keys.is_empty() {
             return Ok(result);
         }
-        let urls: Vec<String> = {
-            let mut u: Vec<String> = keys.iter().map(|(url, _)| url.clone()).collect();
-            u.sort();
-            u.dedup();
-            u
-        };
-        let sql = if group.is_some() {
-            "SELECT page.url AS page_url, chunk_index, chunk_text FROM chunk
-             WHERE page.url IN $urls AND `group` = $group ORDER BY chunk_index"
+        // Chunk IDs are chunk:[page_id, chunk_index], so with a group the
+        // ±1 neighbours are direct primary-key fetches — no table scan.
+        let raw: Vec<serde_json::Value> = if let Some(g) = group {
+            let mut ids = Vec::new();
+            for (url, idx) in keys {
+                let pid = super::ids::page_id(g, url);
+                for i in idx.saturating_sub(1)..=*idx + 1 {
+                    ids.push(super::ids::chunk_id(&pid, i as i64));
+                }
+            }
+            let mut resp = self
+                .query(
+                    "SELECT page.url AS page_url, chunk_index, chunk_text \
+                     FROM chunk WHERE id IN $ids",
+                )
+                .bind(("ids", ids))
+                .await?;
+            resp.take(0)?
         } else {
-            "SELECT page.url AS page_url, chunk_index, chunk_text FROM chunk
-             WHERE page.url IN $urls ORDER BY chunk_index"
+            let urls: Vec<String> = {
+                let mut u: Vec<String> = keys.iter().map(|(url, _)| url.clone()).collect();
+                u.sort();
+                u.dedup();
+                u
+            };
+            let mut resp = self
+                .query(
+                    "SELECT page.url AS page_url, chunk_index, chunk_text FROM chunk
+                     WHERE page.url IN $urls ORDER BY chunk_index",
+                )
+                .bind(("urls", urls))
+                .await?;
+            resp.take(0)?
         };
-        let mut q = self.query(sql).bind(("urls", urls));
-        if let Some(g) = group {
-            q = q.bind(("group", g.to_string()));
-        }
-        let mut resp = q.await?;
-        let raw: Vec<serde_json::Value> = resp.take(0)?;
 
         // page_url -> (chunk_index -> text)
         let mut by_page: std::collections::HashMap<
@@ -1073,13 +1099,15 @@ impl DbClient {
         } else {
             format!(" WHERE {}", conditions.join(" AND "))
         };
+        // Cosine computed in Rust: SurrealDB's vector::distance::cosine costs
+        // ~1ms/row in ORDER BY (1s for ~770 candidate chunks); fetching the
+        // bounded candidate set and ranking locally is ~10x faster.
         let sql = format!(
-            "SELECT page AS page_id, page.url AS page_url, page.title AS page_title,              chunk_text, heading_path, chunk_index,              vector::distance::cosine(embedding, $embedding) AS vector_distance              FROM chunk{cond} ORDER BY vector_distance ASC LIMIT $limit"
+            "SELECT page AS page_id, page.url AS page_url, page.title AS page_title, \
+             chunk_text, heading_path, chunk_index, embedding \
+             FROM chunk{cond}"
         );
-        let mut q = self
-            .query(&sql)
-            .bind(("embedding", embedding.to_vec()))
-            .bind(("limit", limit));
+        let mut q = self.query(&sql);
         if let Some(g) = group {
             q = q.bind(("group", g.to_string()));
         }
@@ -1087,7 +1115,41 @@ impl DbClient {
             q = q.bind(("page_ids", ids));
         }
         let mut response = q.await?;
-        Ok(response.take(0)?)
+        let mut raw: Vec<serde_json::Value> = response.take(0)?;
+
+        let qnorm = f64::from(embedding.iter().map(|x| x * x).sum::<f32>().sqrt());
+        for row in &mut raw {
+            let dist = row["embedding"]
+                .as_array()
+                .map(|emb| {
+                    let mut dot = 0f64;
+                    let mut norm = 0f64;
+                    for (i, v) in emb.iter().enumerate() {
+                        let x = v.as_f64().unwrap_or(0.0);
+                        let q = f64::from(embedding.get(i).copied().unwrap_or(0.0));
+                        dot += x * q;
+                        norm += x * x;
+                    }
+                    if norm == 0.0 || qnorm == 0.0 {
+                        f64::MAX
+                    } else {
+                        1.0 - dot / (norm.sqrt() * qnorm)
+                    }
+                })
+                .unwrap_or(f64::MAX);
+            let obj = row.as_object_mut().expect("row object");
+            obj.insert("vector_distance".to_string(), serde_json::json!(dist));
+            obj.remove("embedding");
+        }
+        raw.sort_by(|a, b| {
+            a["vector_distance"]
+                .as_f64()
+                .unwrap_or(f64::MAX)
+                .partial_cmp(&b["vector_distance"].as_f64().unwrap_or(f64::MAX))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        raw.truncate(limit);
+        Ok(raw)
     }
 
     /// Ensure the HNSW vector index matches the expected dimension.

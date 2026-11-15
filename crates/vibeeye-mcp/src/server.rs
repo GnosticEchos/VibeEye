@@ -231,9 +231,9 @@ impl VibeEyeMcp {
         text_result(&results)
     }
 
-    /// Hybrid search combining keyword and semantic matching. mode=cascade
-    /// (default): BM25 pre-filter then vector rerank. mode=rrf: independent
-    /// retrieval paths fused by reciprocal rank. Optional group filter.
+    /// Hybrid search combining keyword and semantic matching. mode=rrf
+    /// (default): independent retrieval paths fused by reciprocal rank.
+    /// mode=cascade: BM25 pre-filter then vector rerank. Optional group filter.
     #[tool(name = "db_hybrid")]
     async fn db_hybrid(
         &self,

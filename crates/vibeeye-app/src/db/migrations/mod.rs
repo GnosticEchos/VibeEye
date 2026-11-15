@@ -26,6 +26,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ),
     ("008_incremental", include_str!("008_incremental.surql")),
     ("009_compound_ids", include_str!("009_compound_ids.surql")),
+    (
+        "010_chunk_page_index",
+        include_str!("010_chunk_page_index.surql"),
+    ),
 ];
 
 /// Run all pending migrations in order.
@@ -92,7 +96,7 @@ mod tests {
             .await?;
         run_all(&db).await?;
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "009_compound_ids");
+        assert_eq!(get_version(&db).await?, "010_chunk_page_index");
         Ok(())
     }
 
@@ -115,7 +119,7 @@ mod tests {
         assert_eq!(get_version(&db).await?, "", "legacy DB has no version");
 
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "009_compound_ids");
+        assert_eq!(get_version(&db).await?, "010_chunk_page_index");
         Ok(())
     }
 

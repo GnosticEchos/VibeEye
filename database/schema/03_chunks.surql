@@ -16,6 +16,9 @@ DEFINE FIELD IF NOT EXISTS created_at ON chunk TYPE datetime DEFAULT time::now()
 -- Chunks use compound IDs: chunk:[page_id, chunk_index]. Uniqueness and
 -- per-page expansion/deletion are prefix ranges on the primary key.
 DEFINE INDEX IF NOT EXISTS idx_chunk_group ON chunk FIELDS `group`;
+-- Record-link index: hybrid rerank filters chunks by candidate pages
+-- (`page IN $page_ids`); without it the group index scans every chunk.
+DEFINE INDEX IF NOT EXISTS idx_chunk_page ON chunk FIELDS page;
 
 -- NOTE: the HNSW index (hnsw_chunk_embedding) is intentionally NOT here.
 -- Its DIMENSION must match the active embedding model, so it is managed at

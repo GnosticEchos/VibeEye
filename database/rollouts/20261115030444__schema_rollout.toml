@@ -1,0 +1,25 @@
+id = "20261115030444__schema_rollout"
+name = "schema_rollout"
+source_schema_hash = "692749f0f96f5647a1a522256b9ed693b399b3cdfa825238bff167c66d3951d0"
+target_schema_hash = "7e3e696f216a42eda5e1603eaa14e2844ec58417e5acf165ff6babdf790159e9"
+compatibility = "phased"
+renames = []
+
+[[steps]]
+id = "apply_expand_schema"
+phase = "start"
+kind = "apply_files"
+
+[[steps.files]]
+path = "schema/03_chunks.surql"
+hash = "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
+
+[[steps]]
+id = "rollback_expand_schema"
+phase = "rollback"
+kind = "remove_entities"
+
+[[steps.entities]]
+kind = "index"
+scope = "chunk"
+name = "idx_chunk_page"

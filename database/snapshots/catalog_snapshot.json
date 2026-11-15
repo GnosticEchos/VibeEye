@@ -15,7 +15,7 @@
       "name": "`group`",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "807f8f30931cdfbff41eeb948acb7dff9941adb8acece7b8ce821a6f7337dae3",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -23,7 +23,7 @@
       "name": "chunk_index",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "ad67bcc5714be14bb873aacbd07d8c2f30ae4c53fa1030d293c09b0756a25517",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -31,7 +31,7 @@
       "name": "chunk_text",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "be803e366c41b7af7f514b18a7cfeaba41b4450526fd86549785a0a2f267cb60",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -39,7 +39,7 @@
       "name": "created_at",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "16e86a8bc224acb27b1320bae2ab212c77e8e2a0cc394a6f5f1df6c5e6674242",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -47,7 +47,7 @@
       "name": "dimensions",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "aa3f3fe5332704af124a1ba293b78aaadf9bb29ebdd86e04e187c3a852284554",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -55,7 +55,7 @@
       "name": "embedding",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "f3bd8a9206d6e921c6a389624ab9c5657186613e4a921de42afca7d17b479107",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -63,7 +63,7 @@
       "name": "embedding.*",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "e0f7fd52148ca3074476f5df837f89a4143a645841b80a97d7902346939a8696",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -71,7 +71,7 @@
       "name": "heading_path",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "86a248a48a9e43c913b2adc8e1e9c026d35609b420265bd466c7707151bcfcee",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -79,7 +79,7 @@
       "name": "heading_path.*",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "52a6c7c58afb36b0b0fe40d5811c5b9a2c449f2f83a5a0b0f284477015e46c24",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -87,7 +87,7 @@
       "name": "model",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "4e234d681e005b1d17fa54bbee29f02c4417d75438717a6f792ce4aad61533a0",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -95,7 +95,7 @@
       "name": "page",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "9e911f7693abd85f31071383758374d2b094237fb510f1e5350c0a3f49ad8511",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "field",
@@ -399,7 +399,15 @@
       "name": "idx_chunk_group",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "5a0b7f2e8f713bdd4093c3e331c0d362ce370c4ac4701ef1fa7df1e42326e73e",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
+    },
+    {
+      "kind": "index",
+      "scope": "chunk",
+      "name": "idx_chunk_page",
+      "source_path": "schema/03_chunks.surql",
+      "statement_hash": "3aa5e2e9635170fd47142c87c3188e1d9480f39e286f53ebc8628c5c26aa2229",
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "index",
@@ -439,7 +447,7 @@
       "name": "chunk",
       "source_path": "schema/03_chunks.surql",
       "statement_hash": "f783354378efdf88e645a426f35c9ce9c33be8f9972be7d3df2e02142a7febcc",
-      "file_hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "file_hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "kind": "table",

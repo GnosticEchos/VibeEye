@@ -15,7 +15,7 @@ fn default_bm25_limit() -> u64 {
 
 #[cfg(feature = "embeddings")]
 fn default_mode() -> String {
-    "cascade".to_string()
+    "rrf".to_string()
 }
 
 #[cfg(feature = "surrealdb")]
@@ -96,7 +96,7 @@ pub struct DbHybridParams {
     /// BM25 candidate pool size
     #[serde(default = "default_bm25_limit")]
     pub bm25_limit: u64,
-    /// Fusion mode: cascade (default) or rrf (independent retrieval + rank fusion)
+    /// Fusion mode: rrf (default; independent retrieval + rank fusion) or cascade
     #[serde(default = "default_mode")]
     pub mode: String,
 }

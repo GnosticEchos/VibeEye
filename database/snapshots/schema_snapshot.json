@@ -11,7 +11,7 @@
     },
     {
       "path": "schema/03_chunks.surql",
-      "hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+      "hash": "ef24db6b2288c619497a61635fd0c3b0396d43636bd5d8527d9b98deedf1931d"
     },
     {
       "path": "schema/04_observability.surql",

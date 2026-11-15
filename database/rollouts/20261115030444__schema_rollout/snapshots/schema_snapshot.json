@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "schema/01_pages.surql",
+      "hash": "259dd32b6602319395f0580f63f4b794eeda31fbdfaceb994106e6affacc4c19"
+    },
+    {
+      "path": "schema/02_relations.surql",
+      "hash": "239307a917718b765e30a5b1baa5f9cb075cf3d1738f1e9a346c66e288018461"
+    },
+    {
+      "path": "schema/03_chunks.surql",
+      "hash": "6c3e690a989657effc8a45c1d66d6310d5d5705f3a36bca482bda5293f9f62b1"
+    },
+    {
+      "path": "schema/04_observability.surql",
+      "hash": "8223d20b91faecbcc8e9d673ebb04c512d50739cc1a538abda1975ebae0904df"
+    },
+    {
+      "path": "schema/05_metadata.surql",
+      "hash": "075c8f2def4b069882f4e849229aacbae0e9d86f871ab2b21b8df67167d156b6"
+    }
+  ]
+}
