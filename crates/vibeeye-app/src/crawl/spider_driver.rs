@@ -69,15 +69,24 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         let html = page.get_html();
         let status = page.status_code.as_u16();
 
+        // Freshness metadata (6.7) for the static path too: without it the
+        // next crawl cannot ETag/Last-Modified-skip these pages.
+        let hdr = |name: reqwest::header::HeaderName| {
+            page.headers
+                .as_ref()
+                .and_then(|h| h.get(&name))
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string())
+        };
         let capture = PageCapture {
             url: url.clone(),
+            etag: hdr(reqwest::header::ETAG),
+            last_modified: hdr(reqwest::header::LAST_MODIFIED),
+            content_hash: Some(crate::tools::common::content_hash(&html)),
             html,
             title: None,
             http_status: Some(status),
             local_storage: None,
-            etag: None,
-            last_modified: None,
-            content_hash: None,
         };
 
         // Auto-split: JS-suspect pages (scripts present, link-poor static
