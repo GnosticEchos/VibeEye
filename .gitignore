@@ -25,7 +25,9 @@ skills-lock.json
 lcov.info
 #Ignore Surreals History File
 history.txt
-
+VibeEye.code-workspace
+# Servo IndexedDB/CacheStorage when config_dir falls back to CWD (legacy runs)
+bottles/
 output_testing/*
 target/*
 /surreal_server/

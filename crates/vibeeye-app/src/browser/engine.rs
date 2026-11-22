@@ -215,6 +215,21 @@ fn run_engine(
     let devtools_enabled = std::env::var("VIBEYE_DEVTOOLS").is_ok();
     let preferences = prefs::build_preferences(devtools_enabled);
 
+    // Servo defaults config_dir to None, which resolves to the process CWD —
+    // IndexedDB/CacheStorage ("bottles/") would land in whatever directory the
+    // user runs vibe-eye from. Point it at the VibeEye data dir instead;
+    // temporary_storage keeps it disposable across runs (no stale site state).
+    let opts = servo::Opts {
+        config_dir: Some(
+            dirs::data_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("vibe-eye")
+                .join("servo"),
+        ),
+        temporary_storage: true,
+        ..Default::default()
+    };
+
     // Servo's networking stack uses rustls for HTTPS.  rustls 0.23+
     // requires an explicit process-level CryptoProvider installation.
     // We use `ring` and ignore the error if already installed.
@@ -224,6 +239,7 @@ fn run_engine(
     let waker = Box::new(EventLoopWakerImpl(user_event_triggered.clone()));
 
     let servo = ServoBuilder::default()
+        .opts(opts)
         .preferences(preferences)
         .event_loop_waker(waker)
         .build();
