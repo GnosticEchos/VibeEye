@@ -3,15 +3,18 @@
 //! Thin wrapper around Servo 0.1.0 for headless rendering.
 
 use crate::Result;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::{debug, info, trace};
 use vibeeye_core::NavigationState;
 
+#[cfg(feature = "servo")]
+pub mod delegate;
 #[cfg(feature = "servo")]
 pub mod engine;
 pub mod metrics;
 #[cfg(feature = "servo")]
 pub mod navigation;
+#[cfg(feature = "servo")]
+pub mod prefs;
 
 #[cfg(feature = "servo")]
 use engine::ServoEngine;
@@ -30,9 +33,6 @@ static GLOBAL_ENGINE: std::sync::OnceLock<std::sync::Mutex<Option<ServoEngine>>>
 static GLOBAL_METRICS: std::sync::OnceLock<std::sync::Mutex<EngineMetrics>> =
     std::sync::OnceLock::new();
 
-/// Total engine restarts across all sessions
-static TOTAL_RESTARTS: AtomicUsize = AtomicUsize::new(0);
-
 /// Returns true when running inside `cargo test` or when the
 /// `VIBEYE_TEST_STUB` environment variable is set.
 ///
@@ -40,6 +40,29 @@ static TOTAL_RESTARTS: AtomicUsize = AtomicUsize::new(0);
 /// so we also check the env var to allow them to opt into stub mode.
 fn is_test_mode() -> bool {
     cfg!(test) || std::env::var("VIBEYE_TEST_STUB").is_ok()
+}
+
+/// The shared "no engine" error for session dispatch (DRY-7).
+fn engine_unavailable() -> crate::Error {
+    crate::Error::Browser("Browser engine unavailable".to_string())
+}
+
+/// Dispatch a session method to the engine, falling back to a test stub or
+/// the shared unavailable error. Eliminates the repeated
+/// `if let Some(engine) … else if is_test_mode() … else Err(…)` skeleton.
+macro_rules! engine_dispatch {
+    ($engine:expr, $stub:expr, $method:ident $(, $arg:expr)*) => {
+        if let Some(ref engine) = $engine {
+            engine
+                .$method($($arg),*)
+                .await
+                .map_err(|e| crate::Error::Browser(e.to_string()))
+        } else if is_test_mode() {
+            Ok($stub)
+        } else {
+            Err(engine_unavailable())
+        }
+    };
 }
 
 /// Browser session handle
@@ -209,9 +232,7 @@ impl BrowserSession {
             // Test stub: accept the URL as-is
             self.nav_state.current_url = Some(url.to_string());
         } else {
-            return Err(crate::Error::Browser(
-                "Browser engine unavailable".to_string(),
-            ));
+            return Err(engine_unavailable());
         }
 
         self.nav_state.pending_url = None;
@@ -225,81 +246,45 @@ impl BrowserSession {
 
     /// Get page content as raw HTML.
     pub async fn get_html(&self) -> Result<String> {
-        if let Some(ref engine) = self.engine {
-            engine
-                .get_html()
-                .await
-                .map_err(|e| crate::Error::Browser(e.to_string()))
-        } else if is_test_mode() {
-            // Test stub: return minimal placeholder HTML
-            let url = self.current_url().unwrap_or("unknown");
-            Ok(format!(
-                "<html><head><title>Test</title></head><body>Navigated to: {url}</body></html>"
-            ))
-        } else {
-            Err(crate::Error::Browser(
-                "Browser engine unavailable".to_string(),
-            ))
-        }
+        engine_dispatch!(
+            self.engine,
+            format!(
+                "<html><head><title>Test</title></head><body>Navigated to: {}</body></html>",
+                self.current_url().unwrap_or("unknown")
+            ),
+            get_html
+        )
     }
 
     /// Get page content as visible text.
     pub async fn get_text(&self) -> Result<String> {
-        if let Some(ref engine) = self.engine {
-            engine
-                .get_text()
-                .await
-                .map_err(|e| crate::Error::Browser(e.to_string()))
-        } else if is_test_mode() {
-            // Test stub: return simple text
-            let url = self.current_url().unwrap_or("unknown");
-            Ok(format!("Navigated to: {url}"))
-        } else {
-            Err(crate::Error::Browser(
-                "Browser engine unavailable".to_string(),
-            ))
-        }
+        engine_dispatch!(
+            self.engine,
+            format!("Navigated to: {}", self.current_url().unwrap_or("unknown")),
+            get_text
+        )
     }
 
     /// Evaluate arbitrary JavaScript in the current page context.
     pub async fn eval_js(&self, script: &str) -> Result<String> {
-        if let Some(ref engine) = self.engine {
-            let result = engine
-                .eval_js(script)
-                .await
-                .map_err(|e| crate::Error::Browser(e.to_string()));
-
-            // Record JS evaluation
-            if let Some(metrics) = GLOBAL_METRICS.get() {
-                metrics.lock().unwrap().record_js_eval();
-            }
-
-            result
-        } else if is_test_mode() {
-            // Test stub: echo the script
-            Ok(format!("// test eval: {script}"))
-        } else {
-            Err(crate::Error::Browser(
-                "Browser engine unavailable".to_string(),
-            ))
+        let result = engine_dispatch!(
+            self.engine,
+            format!("// test eval: {script}"),
+            eval_js,
+            script
+        );
+        // Record JS evaluation only when a real engine handled the call.
+        if self.engine.is_some()
+            && let Some(metrics) = GLOBAL_METRICS.get()
+        {
+            metrics.lock().unwrap().record_js_eval();
         }
+        result
     }
 
     /// Get all link URLs from the live DOM (post-JavaScript execution).
     pub async fn get_dom_links(&self) -> Result<Vec<String>> {
-        if let Some(ref engine) = self.engine {
-            engine
-                .get_dom_links()
-                .await
-                .map_err(|e| crate::Error::Browser(e.to_string()))
-        } else if is_test_mode() {
-            // Test stub: return empty list
-            Ok(Vec::new())
-        } else {
-            Err(crate::Error::Browser(
-                "Browser engine unavailable".to_string(),
-            ))
-        }
+        engine_dispatch!(self.engine, Vec::new(), get_dom_links)
     }
 
     /// Run a settle loop for SPA content, then return the final HTML.
@@ -347,11 +332,6 @@ impl BrowserSession {
         GLOBAL_METRICS.get().map(|m| m.lock().unwrap().clone())
     }
 
-    /// Get total engine restarts
-    pub fn total_restarts() -> usize {
-        TOTAL_RESTARTS.load(Ordering::Relaxed)
-    }
-
     /// Log current health status
     pub fn log_health_status() {
         if let Some(metrics) = GLOBAL_METRICS.get() {
@@ -369,7 +349,6 @@ impl BrowserSession {
                 avg_load_time_ms = m.avg_load_time_ms,
                 js_evaluations = m.js_evaluations,
                 webview_creations = m.webview_creations,
-                total_restarts = TOTAL_RESTARTS.load(Ordering::Relaxed),
                 "engine health status"
             );
         }

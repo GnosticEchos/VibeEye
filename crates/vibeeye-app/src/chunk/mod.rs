@@ -68,16 +68,33 @@ impl Chunker {
             .markdown()
             .split();
 
-        // Convert chunkedrs::Chunk to our Chunk struct
-        result
-            .into_iter()
-            .enumerate()
-            .map(|(idx, c)| Chunk {
+        // Filter degenerate micro-chunks: punctuation-only fragments are
+        // dropped; short-but-real fragments merge into the previous chunk so
+        // no content is lost. Indices are re-enumerated afterwards.
+        let mut merged: Vec<Chunk> = Vec::new();
+        for c in result {
+            let trimmed_len = c.content.trim().len();
+            let has_alnum = c.content.chars().any(|ch| ch.is_alphanumeric());
+            if !has_alnum {
+                continue;
+            }
+            if trimmed_len < 20
+                && let Some(prev) = merged.last_mut()
+            {
+                prev.text.push(' ');
+                prev.text.push_str(c.content.trim());
+                continue;
+            }
+            merged.push(Chunk {
                 text: c.content,
                 heading_path: c.section_path,
-                chunk_index: idx,
-            })
-            .collect()
+                chunk_index: 0,
+            });
+        }
+        for (idx, chunk) in merged.iter_mut().enumerate() {
+            chunk.chunk_index = idx;
+        }
+        merged
     }
 }
 
@@ -151,6 +168,36 @@ mod tests {
         // chunkedrs guarantees no chunk exceeds max_tokens
         for chunk in &chunks {
             assert!(!chunk.text.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_markdown_chunks_have_heading_paths() {
+        let md = "# Guide\n\nIntro paragraph with enough words to stand alone.\n\n\
+                  ## Installation\n\nRun the installer to set everything up properly.\n\n\
+                  ## Usage\n\nUse the tool daily for best results over time.";
+        let chunker = Chunker::new(1000, 10, Tokenizer::Cl100kBase);
+        let chunks = chunker.chunk(md);
+        assert!(!chunks.is_empty());
+        assert!(
+            chunks.iter().any(|c| !c.heading_path.is_empty()),
+            "multi-line markdown must yield populated heading paths: {chunks:?}"
+        );
+    }
+
+    #[test]
+    fn test_no_punctuation_only_micro_chunks() {
+        let md = "# Title\n\nA real paragraph with actual content here.\n\n: ;\n\n\
+                  Another paragraph of meaningful text follows.\n\n. { }.";
+        let chunker = Chunker::new(1000, 10, Tokenizer::Cl100kBase);
+        let chunks = chunker.chunk(md);
+        for (i, c) in chunks.iter().enumerate() {
+            assert_eq!(c.chunk_index, i, "indices must be contiguous");
+            assert!(
+                c.text.chars().any(|ch| ch.is_alphanumeric()),
+                "punctuation-only chunk must be filtered: {:?}",
+                c.text
+            );
         }
     }
 }

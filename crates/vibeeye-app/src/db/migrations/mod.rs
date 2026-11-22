@@ -30,6 +30,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "010_chunk_page_index",
         include_str!("010_chunk_page_index.surql"),
     ),
+    (
+        "011_schema_alignment",
+        include_str!("011_schema_alignment.surql"),
+    ),
 ];
 
 /// Run all pending migrations in order.
@@ -96,7 +100,7 @@ mod tests {
             .await?;
         run_all(&db).await?;
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "010_chunk_page_index");
+        assert_eq!(get_version(&db).await?, "011_schema_alignment");
         Ok(())
     }
 
@@ -119,7 +123,7 @@ mod tests {
         assert_eq!(get_version(&db).await?, "", "legacy DB has no version");
 
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "010_chunk_page_index");
+        assert_eq!(get_version(&db).await?, "011_schema_alignment");
         Ok(())
     }
 
@@ -177,6 +181,57 @@ mod tests {
             rows[0]["count"].as_u64().unwrap_or(0),
             2,
             "repeated compound-ID upsert must not duplicate"
+        );
+        Ok(())
+    }
+
+    /// Bootstrap must converge on the SurrealKit source of truth
+    /// (database/schema/*.surql): REFERENCE clauses, array element types, and
+    /// `meta TYPE any`. Guards against S-4 / DRY-9 schema drift reappearing.
+    #[tokio::test]
+    async fn test_bootstrap_matches_surrealkit_schema() -> Result<()> {
+        let db = surrealdb::engine::any::connect("mem://").await?;
+        db.use_ns("test")
+            .use_db(crate::db::unique_test_db())
+            .await?;
+        run_all(&db).await?;
+
+        async fn fields(db: &Surreal<Any>, table: &str) -> Result<serde_json::Value> {
+            let mut resp = db.query(format!("INFO FOR TABLE {table}")).await?;
+            let info: Vec<serde_json::Value> = resp.take(0)?;
+            Ok(info[0]["fields"].clone())
+        }
+
+        let chunk = fields(&db, "chunk").await?;
+        assert!(
+            chunk["page"]
+                .as_str()
+                .unwrap_or("")
+                .contains("REFERENCE ON DELETE CASCADE"),
+            "chunk.page must cascade: {:?}",
+            chunk["page"]
+        );
+        assert!(
+            chunk.get("heading_path.*").is_some(),
+            "heading_path element type"
+        );
+        assert!(chunk.get("embedding.*").is_some(), "embedding element type");
+
+        let crawl_url = fields(&db, "crawl_url").await?;
+        assert!(
+            crawl_url["page"]
+                .as_str()
+                .unwrap_or("")
+                .contains("REFERENCE ON DELETE UNSET"),
+            "crawl_url.page must unset: {:?}",
+            crawl_url["page"]
+        );
+
+        let page = fields(&db, "page").await?;
+        assert!(
+            page["meta"].as_str().unwrap_or("").contains("TYPE any"),
+            "page.meta must be any: {:?}",
+            page["meta"]
         );
         Ok(())
     }

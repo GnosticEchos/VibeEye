@@ -195,6 +195,8 @@ async fn crawl_command(
 
     #[cfg(feature = "surrealdb")]
     let surreal_output = setup_surreal_output(surrealdb, &profile, &url).await?;
+    #[cfg(feature = "surrealdb")]
+    let summary_output = surreal_output.clone();
 
     // Engine selection: servo (default, renders JS) or spider (HTTP-first).
     match engine.as_deref() {
@@ -222,6 +224,10 @@ async fn crawl_command(
                 embed,
             );
             vibeeye_app::crawl::spider_driver::run(opts).await?;
+            #[cfg(feature = "surrealdb")]
+            if let Some(output) = &summary_output {
+                print_crawl_summary(output).await;
+            }
             clean_exit();
         }
         #[cfg(not(feature = "spider-crawl"))]
@@ -259,7 +265,29 @@ async fn crawl_command(
     );
 
     crawl::run(opts).await?;
+    #[cfg(feature = "surrealdb")]
+    if let Some(output) = &summary_output {
+        print_crawl_summary(output).await;
+    }
     clean_exit()
+}
+
+/// Final crawl summary on stdout (the library itself only logs via tracing,
+/// so the CLI owns user-facing output).
+#[cfg(feature = "surrealdb")]
+async fn print_crawl_summary(output: &vibeeye_app::db::SurrealOutput) {
+    match output.client.group_stats(&output.group).await {
+        Ok(stats) => {
+            let summary = serde_json::json!({
+                "group": output.group,
+                "page_count": stats.page_count,
+                "link_count": stats.link_count,
+                "chunk_count": stats.chunk_count,
+            });
+            println!("{summary}");
+        }
+        Err(e) => tracing::warn!(error = %e, "failed to read crawl summary"),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -291,9 +319,7 @@ async fn batch_command(
     let surreal_output = if surrealdb {
         let group_name =
             group.ok_or_else(|| anyhow::anyhow!("--group is required when using --surrealdb"))?;
-        let client = vibeeye_app::db::DbClient::connect(&db_url()).await?;
-        client.use_ns_db("vibeeye", "crawl").await?;
-        client.bootstrap().await?;
+        let client = vibeeye_app::db::DbClient::connect_default().await?;
         let mut surreal = vibeeye_app::db::SurrealOutput::new(client, &urls[0], Some(&group_name));
         #[cfg(feature = "embeddings")]
         if embed {
@@ -313,11 +339,7 @@ async fn batch_command(
     }
 
     if let Some(dir) = output {
-        let ext = match content_format {
-            ContentFormat::Markdown => "md",
-            ContentFormat::Html => "html",
-            ContentFormat::Text => "txt",
-        };
+        let ext = content_format.extension();
         outputs.push(Arc::new(vibeeye_app::crawl::output::DirectoryOutput::new(
             dir, ext,
         )));
@@ -377,14 +399,7 @@ fn resolve_content_format(
     profile_format: Option<&str>,
 ) -> Result<ContentFormat> {
     let format_str = format.or(profile_format).unwrap_or("markdown");
-    match format_str {
-        "markdown" => Ok(ContentFormat::Markdown),
-        "html" => Ok(ContentFormat::Html),
-        "text" => Ok(ContentFormat::Text),
-        other => Err(anyhow::anyhow!(
-            "unknown content format '{other}'; expected markdown, html, or text"
-        )),
-    }
+    format_str.parse().map_err(|e: String| anyhow::anyhow!(e))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -464,11 +479,7 @@ fn build_outputs(
 
     let dir = output.or_else(|| profile.output.clone().map(PathBuf::from));
     if let Some(dir) = dir {
-        let ext = match content_format {
-            ContentFormat::Markdown => "md",
-            ContentFormat::Html => "html",
-            ContentFormat::Text => "txt",
-        };
+        let ext = content_format.extension();
         outputs.push(Arc::new(DirectoryOutput::new(dir, ext)));
     }
 
@@ -488,14 +499,12 @@ async fn setup_surreal_output(
     if !surrealdb {
         return Ok(None);
     }
-    let client = vibeeye_app::db::DbClient::connect(&db_url()).await?;
-    client
-        .use_ns_db(
-            profile.surrealdb_ns.as_deref().unwrap_or("vibeeye"),
-            profile.surrealdb_db.as_deref().unwrap_or("crawl"),
-        )
-        .await?;
-    client.bootstrap().await?;
+    let client = vibeeye_app::db::DbClient::connect_ready(
+        &db_url(),
+        profile.surrealdb_ns.as_deref().unwrap_or("vibeeye"),
+        profile.surrealdb_db.as_deref().unwrap_or("crawl"),
+    )
+    .await?;
     Ok(Some(vibeeye_app::db::SurrealOutput::new(
         client,
         url,
@@ -507,9 +516,7 @@ async fn setup_surreal_output(
 async fn import_command(source: PathBuf, group: String) -> Result<()> {
     use vibeeye_app::db::DbClient;
 
-    let client = DbClient::connect(&db_url()).await?;
-    client.use_ns_db("vibeeye", "crawl").await?;
-    client.bootstrap().await?;
+    let client = DbClient::connect_default().await?;
 
     let source = if source.extension().and_then(|e| e.to_str()) == Some("surql") {
         vibeeye_app::db::import::ImportSource::SurqlFile(&source)
@@ -528,9 +535,7 @@ async fn import_command(source: PathBuf, group: String) -> Result<()> {
 async fn export_command(target: PathBuf, group: Option<String>) -> Result<()> {
     use vibeeye_app::db::DbClient;
 
-    let client = DbClient::connect(&db_url()).await?;
-    client.use_ns_db("vibeeye", "crawl").await?;
-    client.bootstrap().await?;
+    let client = DbClient::connect_default().await?;
 
     let mut file = std::fs::File::create(&target)?;
 
@@ -550,11 +555,9 @@ async fn export_command(target: PathBuf, group: Option<String>) -> Result<()> {
 async fn db_command(command: DbCommands) -> Result<()> {
     use vibeeye_app::db::DbClient;
 
-    let client = DbClient::connect(&db_url()).await?;
-    client.use_ns_db("vibeeye", "crawl").await?;
-    // Bootstrap so `db` subcommands work against a fresh/reset database
-    // (migrations create any missing tables).
-    client.bootstrap().await?;
+    // connect_default bootstraps so `db` subcommands work against a
+    // fresh/reset database (migrations create any missing tables).
+    let client = DbClient::connect_default().await?;
 
     match command {
         DbCommands::List => db_list(&client).await,
@@ -627,11 +630,8 @@ async fn db_vector(
     limit: usize,
     format: OutputFormat,
 ) -> Result<()> {
-    let config = vibeeye_app::config::embeddings::load_embedding_config()?;
-    let provider = vibeeye_app::embed::EmbeddingProvider::new(&config)?;
-    let embedding = provider.embed_single(&query).await?;
     let results = client
-        .knn_search(group.as_deref(), &embedding, limit)
+        .vector_search_text(group.as_deref(), &query, limit)
         .await?;
     println!("{}", format_value(&serde_json::to_value(&results)?, format));
     Ok(())
@@ -647,33 +647,10 @@ async fn db_hybrid(
     mode: String,
     format: OutputFormat,
 ) -> Result<()> {
-    let config = vibeeye_app::config::embeddings::load_embedding_config()?;
-    let provider = vibeeye_app::embed::EmbeddingProvider::new(&config)?;
-    let embedding = provider.embed_single(&query).await?;
-    let results = match mode.as_str() {
-        "cascade" => {
-            client
-                .hybrid_search(group.as_deref(), &query, &embedding, bm25_limit, limit)
-                .await?
-        }
-        "rrf" => {
-            client
-                .rrf_search(
-                    group.as_deref(),
-                    &query,
-                    &embedding,
-                    bm25_limit,
-                    limit,
-                    limit,
-                )
-                .await?
-        }
-        other => {
-            return Err(anyhow::anyhow!(
-                "unknown hybrid mode '{other}'; expected cascade or rrf"
-            ));
-        }
-    };
+    let mode: vibeeye_app::db::HybridMode = mode.parse().map_err(|e: String| anyhow::anyhow!(e))?;
+    let results = client
+        .hybrid_search_text(group.as_deref(), &query, mode, bm25_limit, limit)
+        .await?;
     println!("{}", format_value(&serde_json::to_value(&results)?, format));
     Ok(())
 }

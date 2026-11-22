@@ -122,28 +122,7 @@ async fn do_fetch(
 }
 
 fn error_result(url: &str, format: &ContentFormat, err: &crate::Error) -> CrawlResult {
-    let format_str = match format {
-        ContentFormat::Markdown => "markdown",
-        ContentFormat::Html => "html",
-        ContentFormat::Text => "text",
-    };
-    CrawlResult {
-        url: url.to_string(),
-        depth: 0,
-        content: String::new(),
-        format: format_str.to_string(),
-        title: None,
-        links_found: 0,
-        error: Some(err.to_string()),
-        http_status: None,
-        local_storage: None,
-        meta: None,
-        links: Vec::new(),
-        content_hash: None,
-        etag: None,
-        last_modified: None,
-        unchanged: false,
-    }
+    CrawlResult::failed(url, 0, format, &err.to_string())
 }
 
 async fn emit_results(results: &[CrawlResult], outputs: &[Arc<dyn CrawlOutput>]) -> Result<()> {

@@ -110,3 +110,32 @@ pub fn extract_text(servo: &Servo, webview: &WebView) -> Result<String> {
     trace!(text_len = text.len(), "extracted text");
     Ok(text)
 }
+
+/// Extract all link URLs from the live DOM (post-JavaScript execution).
+pub fn extract_dom_links(servo: &Servo, webview: &WebView) -> Result<Vec<String>> {
+    let script = r#"
+        Array.from(document.querySelectorAll('a[href]'))
+            .map(a => a.href)
+            .filter(h => h && !h.startsWith('javascript:') && !h.startsWith('#'))
+    "#;
+    let result = eval_js_with_timeout(
+        servo,
+        webview,
+        script,
+        Duration::from_secs(5),
+        "extract_dom_links",
+    )?;
+
+    // The result is a JS array serialized by SpiderMonkey.
+    // In practice servo::JSValue::to_string() on arrays gives something like
+    // "https://a.com,https://b.com" or "a,b" — handle both.
+    let links: Vec<String> = result
+        .trim_matches(['[', ']'])
+        .split(',')
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty() && s.starts_with("http"))
+        .collect();
+
+    trace!(link_count = links.len(), "extracted dom links");
+    Ok(links)
+}

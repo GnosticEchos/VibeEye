@@ -21,15 +21,12 @@ impl RobotsTxt {
     /// Fetch and parse robots.txt for the given origin.
     pub async fn fetch(origin: &str) -> Self {
         let robots_url = format!("{origin}/robots.txt");
-        let client = match reqwest::Client::builder()
+        let response = crate::tools::common::http_client()
+            .get(&robots_url)
             .timeout(Duration::from_secs(5))
-            .build()
-        {
-            Ok(c) => c,
-            Err(_) => return Self::default(),
-        };
-
-        match client.get(&robots_url).send().await {
+            .send()
+            .await;
+        match response {
             Ok(resp) if resp.status().is_success() => match resp.text().await {
                 Ok(body) => Self::parse(&body),
                 Err(_) => Self::default(),

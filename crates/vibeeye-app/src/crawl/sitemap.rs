@@ -15,16 +15,7 @@ const MAX_SITEMAP_DOCS: usize = 51;
 pub async fn fetch_sitemap(base_url: &str) -> Vec<String> {
     // Construct sitemap URL from the base URL (e.g., https://example.com/docs → https://example.com/docs/sitemap.xml)
     let start = format!("{}/sitemap.xml", base_url.trim_end_matches('/'));
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::debug!(error = %e, "failed to create HTTP client for sitemap");
-            return Vec::new();
-        }
-    };
+    let client = crate::tools::common::http_client();
 
     let mut pages = Vec::new();
     let mut pending = vec![start];
@@ -34,7 +25,12 @@ pub async fn fetch_sitemap(base_url: &str) -> Vec<String> {
         if !seen.insert(url.clone()) || seen.len() > MAX_SITEMAP_DOCS {
             break;
         }
-        let body = match client.get(&url).send().await {
+        let body = match client
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
             Ok(resp) if resp.status().is_success() => match resp.text().await {
                 Ok(t) => t,
                 Err(e) => {

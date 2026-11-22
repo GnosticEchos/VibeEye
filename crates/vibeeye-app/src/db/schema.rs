@@ -39,49 +39,32 @@ pub async fn ensure_hnsw_index(db: &Surreal<Any>, dimension: usize) -> Result<()
         return Ok(());
     }
 
-    // First creation — just create the index, no need to delete anything.
-    if current.is_none() {
-        // Remove any orphaned index first, then create fresh.
-        let response = db
-            .query("REMOVE INDEX IF EXISTS hnsw_chunk_embedding ON chunk")
-            .await?;
-        response.check()?;
-        let sql = format!(
-            "DEFINE INDEX hnsw_chunk_embedding ON chunk FIELDS embedding HNSW DIMENSION {} DIST COSINE TYPE F32 EFC 150 M 12",
-            dimension
+    // Dimension changed (not first creation): clear incompatible chunks so
+    // stale embeddings don't pollute the rebuilt index.
+    if current.is_some() {
+        tracing::info!(
+            old = ?current,
+            new = dimension,
+            "recreating HNSW index for changed embedding dimension"
         );
-        let response = db.query(&sql).await?;
+        let response = db.query("DELETE chunk").await?;
         response.check()?;
-        set_metadata(db, "hnsw_dimension", &dimension.to_string()).await?;
-        wait_for_index_ready(db).await?;
-        tracing::info!(dimension = dimension, "created HNSW index");
-        return Ok(());
     }
 
-    // Dimension changed — drop old index and clear incompatible chunks.
-    tracing::info!(
-        old = ?current,
-        new = dimension,
-        "recreating HNSW index for changed embedding dimension"
-    );
-
+    // (Re)create the index at the target dimension — shared by first creation
+    // and dimension change.
     let response = db
         .query("REMOVE INDEX IF EXISTS hnsw_chunk_embedding ON chunk")
         .await?;
     response.check()?;
-
-    let response = db.query("DELETE chunk").await?;
-    response.check()?;
-
     let sql = format!(
-        "DEFINE INDEX hnsw_chunk_embedding ON chunk FIELDS embedding HNSW DIMENSION {} DIST COSINE TYPE F32 EFC 150 M 12",
-        dimension
+        "DEFINE INDEX hnsw_chunk_embedding ON chunk FIELDS embedding HNSW DIMENSION {dimension} DIST COSINE TYPE F32 EFC 150 M 12"
     );
     let response = db.query(&sql).await?;
     response.check()?;
-
     set_metadata(db, "hnsw_dimension", &dimension.to_string()).await?;
     wait_for_index_ready(db).await?;
+    tracing::info!(dimension, "HNSW index ready");
     Ok(())
 }
 

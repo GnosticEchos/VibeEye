@@ -50,6 +50,47 @@ pub enum ContentFormat {
     Text,
 }
 
+impl ContentFormat {
+    /// Canonical lowercase name used in serialized results and config.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ContentFormat::Markdown => "markdown",
+            ContentFormat::Html => "html",
+            ContentFormat::Text => "text",
+        }
+    }
+
+    /// File extension (without dot) for directory/batch output.
+    pub fn extension(&self) -> &'static str {
+        match self {
+            ContentFormat::Markdown => "md",
+            ContentFormat::Html => "html",
+            ContentFormat::Text => "txt",
+        }
+    }
+}
+
+impl std::fmt::Display for ContentFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ContentFormat {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_lowercase().as_str() {
+            "markdown" | "md" => Ok(ContentFormat::Markdown),
+            "html" => Ok(ContentFormat::Html),
+            "text" | "txt" => Ok(ContentFormat::Text),
+            other => Err(format!(
+                "invalid format '{other}' (expected markdown, html, or text)"
+            )),
+        }
+    }
+}
+
 /// Captured content buffer
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenderedBuffer {

@@ -35,62 +35,60 @@ impl SurrealOutput {
     /// Persist a single crawl result as a page record.
     /// Returns the RecordId of the upserted page.
     pub async fn emit_page(&self, result: &CrawlResult) -> Result<RecordId> {
-        let record = PageRecord {
-            id: None,
-            group: self.group.clone(),
-            url: result.url.clone(),
-            title: result.title.clone().unwrap_or_default(),
-            content: result.content.clone(),
-            depth: result.depth as i32,
-            format: result.format.clone(),
-            crawled_at: Utc::now(),
-            meta: result.meta.clone(),
-            etag: result.etag.clone(),
-            last_modified: result.last_modified.clone(),
-            content_hash: result.content_hash.clone(),
-            pipeline_version: Some(pipeline_version(self.embed_model())),
-        };
+        let record = PageRecord::from_crawl_result(
+            &self.group,
+            result,
+            pipeline_version(self.embed_model()),
+        );
         self.client.insert_page(&record).await
     }
 
     /// Batch persist crawl results as page records.
-    /// Returns a map from URL to RecordId for link insertion.
+    /// Returns (URL → RecordId map for link insertion, Layer-2 skipped URLs).
+    ///
+    /// Layer-2 skip: when the extracted content hash AND pipeline version
+    /// match the stored page, only crawled_at is touched — no page rewrite,
+    /// no chunk replacement, no re-embedding. Works even for pages without
+    /// ETag/Last-Modified (the majority of most sites).
     pub async fn emit_pages_batch(
         &self,
         results: &[CrawlResult],
-    ) -> Result<HashMap<String, RecordId>> {
-        // Unchanged pages (same content hash + pipeline version) are touched,
-        // not rewritten — their chunks and embeddings stay valid.
+    ) -> Result<(HashMap<String, RecordId>, std::collections::HashSet<String>)> {
+        let current_pipeline = pipeline_version(self.embed_model());
+        let candidates: Vec<String> = results
+            .iter()
+            .filter(|r| r.error.is_none() && !r.unchanged && r.content_hash.is_some())
+            .map(|r| r.url.clone())
+            .collect();
+        let freshness = self
+            .client
+            .get_pages_freshness(&self.group, &candidates)
+            .await?;
+
         let mut records: Vec<PageRecord> = Vec::new();
         let mut unchanged_ids: HashMap<String, RecordId> = HashMap::new();
+        let mut skipped: std::collections::HashSet<String> = std::collections::HashSet::new();
         for result in results.iter().filter(|r| r.error.is_none()) {
-            if result.unchanged {
+            let layer2_match = !result.unchanged
+                && result.content_hash.is_some()
+                && freshness.get(&result.url).is_some_and(|f| {
+                    f.content_hash == result.content_hash
+                        && f.pipeline_version.as_deref() == Some(current_pipeline.as_str())
+                });
+            if result.unchanged || layer2_match {
                 self.client.touch_page(&self.group, &result.url).await?;
-                if let Some(id) = self
-                    .client
-                    .resolve_page_ids(&self.group, std::slice::from_ref(&result.url))
-                    .await?
-                    .remove(&result.url)
-                {
-                    unchanged_ids.insert(result.url.clone(), id);
-                }
+                unchanged_ids.insert(
+                    result.url.clone(),
+                    crate::db::ids::page_id(&self.group, &result.url),
+                );
+                skipped.insert(result.url.clone());
                 continue;
             }
-            records.push(PageRecord {
-                id: None,
-                group: self.group.clone(),
-                url: result.url.clone(),
-                title: result.title.clone().unwrap_or_default(),
-                content: result.content.clone(),
-                depth: result.depth as i32,
-                format: result.format.clone(),
-                crawled_at: Utc::now(),
-                meta: result.meta.clone(),
-                etag: result.etag.clone(),
-                last_modified: result.last_modified.clone(),
-                content_hash: result.content_hash.clone(),
-                pipeline_version: Some(pipeline_version(self.embed_model())),
-            });
+            records.push(PageRecord::from_crawl_result(
+                &self.group,
+                result,
+                current_pipeline.clone(),
+            ));
         }
 
         let mut map = if records.is_empty() {
@@ -99,17 +97,20 @@ impl SurrealOutput {
             self.client.insert_pages_batch(&records).await?
         };
         map.extend(unchanged_ids);
-        Ok(map)
+        Ok((map, skipped))
     }
 }
 
 #[async_trait::async_trait]
 impl crate::output::CrawlOutput for SurrealOutput {
     async fn emit_results(&self, results: &[CrawlResult]) -> crate::Result<()> {
-        let page_ids = self
+        let (page_ids, layer2_skipped) = self
             .emit_pages_batch(results)
             .await
             .map_err(|e| crate::Error::Database(e.to_string()))?;
+        // Only the embeddings path consumes the skip set.
+        #[cfg(not(feature = "embeddings"))]
+        let _ = &layer2_skipped;
 
         let job_id = self.job_id.lock().await.clone();
 
@@ -126,8 +127,11 @@ impl crate::output::CrawlOutput for SurrealOutput {
 
         #[cfg(feature = "embeddings")]
         if let Some(config) = &self.embed_config {
-            let changed: Vec<CrawlResult> =
-                results.iter().filter(|r| !r.unchanged).cloned().collect();
+            let changed: Vec<CrawlResult> = results
+                .iter()
+                .filter(|r| !r.unchanged && !layer2_skipped.contains(&r.url))
+                .cloned()
+                .collect();
             self.embed_and_index(&changed, &page_ids, config)
                 .await
                 .map_err(|e| {
@@ -144,6 +148,10 @@ impl crate::output::CrawlOutput for SurrealOutput {
             .await
             .ok()
             .flatten()
+    }
+
+    fn pipeline_version(&self) -> Option<String> {
+        Some(pipeline_version(self.embed_model()))
     }
 
     async fn begin_job(&self, seed_url: &str) -> crate::Result<()> {
@@ -167,13 +175,19 @@ impl crate::output::CrawlOutput for SurrealOutput {
     }
 }
 
+/// Pipeline revision — bump whenever extraction, chunking, or hashing
+/// semantics change so Layer-2 reprocesses pages produced by older pipelines.
+/// r2: newline-preserving Markdown extraction + micro-chunk filtering (BUG-8).
+pub(crate) const PIPELINE_REVISION: u32 = 2;
+
 /// Skip identity (6.7): content_hash + pipeline_version decide whether a
 /// page is reprocessed. Pipeline version covers extractor/chunker/model
-/// changes; bump CARGO_PKG_VERSION on pipeline changes.
+/// changes; bump PIPELINE_REVISION on pipeline changes.
 pub(crate) fn pipeline_version(model: Option<&str>) -> String {
     format!(
-        "vibeeye:{}:{}",
+        "vibeeye:{}:p{}:{}",
         env!("CARGO_PKG_VERSION"),
+        PIPELINE_REVISION,
         model.unwrap_or("none")
     )
 }
@@ -235,405 +249,7 @@ impl SurrealOutput {
 }
 
 #[cfg(feature = "embeddings")]
-#[derive(Clone)]
-struct ChunkEntry {
-    page_id: RecordId,
-    chunk_index: i32,
-    chunk_text: String,
-    heading_path: Vec<String>,
-}
-
-#[cfg(feature = "embeddings")]
-impl SurrealOutput {
-    async fn embed_and_index(
-        &self,
-        results: &[CrawlResult],
-        page_ids: &HashMap<String, RecordId>,
-        config: &crate::config::embeddings::EmbeddingConfig,
-    ) -> anyhow::Result<()> {
-        let provider = std::sync::Arc::new(crate::embed::EmbeddingProvider::new(config)?);
-
-        let entries = self.prepare_chunks(results, page_ids, config).await;
-        if entries.is_empty() {
-            return Ok(());
-        }
-
-        let known_dim = self.probe_dimension(&entries, &provider).await?;
-
-        let (records, monitor, progress) =
-            Self::embed_batches(entries, provider, config, &self.group, known_dim).await?;
-
-        let count = self
-            .insert_chunk_records(records, monitor, progress)
-            .await?;
-        println!("Chunks inserted: {}", count);
-        Ok(())
-    }
-
-    async fn prepare_chunks(
-        &self,
-        results: &[CrawlResult],
-        page_ids: &HashMap<String, RecordId>,
-        config: &crate::config::embeddings::EmbeddingConfig,
-    ) -> Vec<ChunkEntry> {
-        // chunkedrs guarantees token accuracy, so we can use the full context window
-        let target_chunk_size = config.target_chunk_size().min(config.context_window);
-
-        // Use model-aware tokenizer for accurate token counting
-        let tokenizer = crate::chunk::Tokenizer::Model(config.model.clone());
-
-        let chunker =
-            crate::chunk::Chunker::new(target_chunk_size, config.chunk_overlap(), tokenizer);
-
-        let eligible: Vec<_> = results
-            .iter()
-            .filter(|r| {
-                r.error.is_none() && !r.content.trim().is_empty() && page_ids.contains_key(&r.url)
-            })
-            .collect();
-
-        let mut entries = Vec::new();
-        for result in eligible {
-            let page_id = page_ids.get(&result.url).unwrap().clone();
-            let chunks = chunker.chunk(&result.content);
-            if chunks.is_empty() {
-                continue;
-            }
-            for (idx, chunk) in chunks.into_iter().enumerate() {
-                entries.push(ChunkEntry {
-                    page_id: page_id.clone(),
-                    chunk_index: idx as i32,
-                    chunk_text: chunk.text,
-                    heading_path: chunk.heading_path,
-                });
-            }
-        }
-        entries
-    }
-
-    async fn probe_dimension(
-        &self,
-        entries: &[ChunkEntry],
-        provider: &crate::embed::EmbeddingProvider,
-    ) -> anyhow::Result<Option<usize>> {
-        let probe_size = entries.len().min(50);
-        let probe_texts: Vec<String> = entries[..probe_size]
-            .iter()
-            .map(|e| e.chunk_text.clone())
-            .collect();
-        if let Ok(embeddings) = provider.embed_batch(&probe_texts).await
-            && let Some(first_emb) = embeddings.first()
-        {
-            let d = first_emb.len();
-            self.client.ensure_embeddings_index(d).await?;
-            tracing::info!(dimension = d, "auto-detected embedding dimension");
-            return Ok(Some(d));
-        }
-        Ok(None)
-    }
-
-    async fn embed_batches(
-        entries: Vec<ChunkEntry>,
-        provider: std::sync::Arc<crate::embed::EmbeddingProvider>,
-        config: &crate::config::embeddings::EmbeddingConfig,
-        group: &str,
-        known_dim: Option<usize>,
-    ) -> anyhow::Result<(
-        Vec<crate::db::models::ChunkRecord>,
-        std::sync::Arc<EmbedMonitor>,
-        std::sync::Arc<std::sync::Mutex<crate::progress::ProgressReporter>>,
-    )> {
-        let total_chunks = entries.len();
-        let embed_concurrency = config.embed_concurrency();
-        let monitor = std::sync::Arc::new(EmbedMonitor::new(embed_concurrency));
-        let progress = crate::progress::ProgressReporter::new(total_chunks as u64, "Embedding");
-        let progress = std::sync::Arc::new(std::sync::Mutex::new(progress));
-
-        const EMBED_BATCH_SIZE: usize = 100;
-        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(embed_concurrency));
-        let mut tasks = tokio::task::JoinSet::new();
-
-        let batches: Vec<Vec<ChunkEntry>> = entries
-            .chunks(EMBED_BATCH_SIZE)
-            .map(|chunk| chunk.to_vec())
-            .collect();
-        tracing::debug!(
-            total_chunks,
-            batch_count = batches.len(),
-            "embedding batches prepared"
-        );
-
-        let group = group.to_string();
-        let model = config.model.clone();
-
-        for (batch_idx, batch) in batches.into_iter().enumerate() {
-            let provider = provider.clone();
-            let monitor = monitor.clone();
-            let progress = progress.clone();
-            let semaphore = semaphore.clone();
-            let group = group.clone();
-            let model = model.clone();
-
-            tasks.spawn(async move {
-                let _permit = semaphore.acquire().await;
-                let texts: Vec<String> = batch.iter().map(|e| e.chunk_text.clone()).collect();
-                let start = std::time::Instant::now();
-                let embeddings = match provider.embed_batch(&texts).await {
-                    Ok(e) => {
-                        monitor.record_success(start.elapsed());
-                        e
-                    }
-                    Err(e) => {
-                        monitor.record_error();
-                        tracing::error!(batch_idx, error = %e, "embedding batch failed");
-                        return Err(anyhow::anyhow!(
-                            "embedding batch {} failed: {}. Check if the embedding server is running and responsive.",
-                            batch_idx, e
-                        ));
-                    }
-                };
-
-                if embeddings.len() != texts.len() {
-                    monitor.record_error();
-                    return Err(anyhow::anyhow!(
-                        "embedding batch {} returned {} embeddings for {} texts; refusing to zip-truncate",
-                        batch_idx,
-                        embeddings.len(),
-                        texts.len()
-                    ));
-                }
-                if let Some(expected) = known_dim
-                    && let Some(bad) = embeddings.iter().find(|e| e.len() != expected)
-                {
-                    monitor.record_error();
-                    return Err(anyhow::anyhow!(
-                        "embedding batch {} returned a {}-dimensional vector, expected {}",
-                        batch_idx,
-                        bad.len(),
-                        expected
-                    ));
-                }
-
-                let dim = known_dim
-                    .unwrap_or_else(|| embeddings.first().map(|e| e.len()).unwrap_or(0))
-                    as i32;
-
-                let records: Vec<crate::db::models::ChunkRecord> = batch
-                    .into_iter()
-                    .zip(embeddings)
-                    .map(|(entry, embedding)| crate::db::models::ChunkRecord {
-                        group: group.clone(),
-                        page: entry.page_id,
-                        chunk_index: entry.chunk_index,
-                        chunk_text: entry.chunk_text,
-                        heading_path: entry.heading_path,
-                        embedding,
-                        model: model.clone(),
-                        dimensions: dim,
-                        created_at: chrono::Utc::now(),
-                    })
-                    .collect();
-
-                progress.lock().unwrap().inc(records.len() as u64);
-                tracing::debug!(
-                    batch_idx,
-                    record_count = records.len(),
-                    "embedding batch completed"
-                );
-                Ok(records)
-            });
-        }
-
-        let mut all_records: Vec<crate::db::models::ChunkRecord> = Vec::new();
-        let mut last_report = std::time::Instant::now();
-        let mut task_count = 0;
-        while let Some(task_result) = tasks.join_next().await {
-            task_count += 1;
-            match task_result {
-                Ok(Ok(records)) => {
-                    tracing::debug!(
-                        record_count = records.len(),
-                        task_count,
-                        "embedding task returned records"
-                    );
-                    all_records.extend(records);
-                }
-                Ok(Err(e)) => {
-                    tracing::error!(task_count, error = %e, "embedding task failed");
-                    return Err(e);
-                }
-                Err(e) => {
-                    tracing::error!(task_count, error = %e, "embedding task panicked");
-                    return Err(anyhow::anyhow!("embedding task panicked: {}", e));
-                }
-            }
-            if last_report.elapsed().as_secs() >= 30 {
-                monitor.report();
-                last_report = std::time::Instant::now();
-            }
-        }
-        tracing::debug!(
-            record_count = all_records.len(),
-            task_count,
-            "all embedding tasks collected"
-        );
-
-        Ok((all_records, monitor, progress))
-    }
-
-    async fn insert_chunk_records(
-        &self,
-        records: Vec<crate::db::models::ChunkRecord>,
-        monitor: std::sync::Arc<EmbedMonitor>,
-        progress: std::sync::Arc<std::sync::Mutex<crate::progress::ProgressReporter>>,
-    ) -> anyhow::Result<usize> {
-        #[allow(clippy::mutable_key_type)]
-        let mut by_page: HashMap<RecordId, Vec<crate::db::models::ChunkRecord>> = HashMap::new();
-        for record in records {
-            by_page.entry(record.page.clone()).or_default().push(record);
-        }
-        tracing::debug!(page_count = by_page.len(), "chunk records grouped by page");
-
-        // Resolve page IDs to URLs up front so failures name the page.
-        // RecordId contains interior mutability; keys are never mutated here.
-        #[allow(clippy::mutable_key_type)]
-        let page_urls = self
-            .client
-            .resolve_page_urls(by_page.keys())
-            .await
-            .unwrap_or_default();
-
-        let mut failed: Vec<String> = Vec::new();
-        let total_inserted = std::sync::atomic::AtomicUsize::new(0);
-        for (page_id, records) in by_page {
-            let count = records.len();
-            let page_label = page_urls
-                .get(&page_id)
-                .cloned()
-                .unwrap_or_else(|| format!("{page_id:?}"));
-            tracing::debug!(chunk_count = count, %page_label, "replacing chunks for page");
-            match self
-                .client
-                .replace_chunks_for_page(&page_id, &records)
-                .await
-            {
-                Ok(()) => {
-                    total_inserted.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
-                    tracing::debug!(chunk_count = count, "chunks replaced successfully");
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        chunk_count = count,
-                        %page_label,
-                        error = %e,
-                        "chunk replacement failed"
-                    );
-                    failed.push(format!("{page_label}: {e}"));
-                }
-            }
-        }
-        if !failed.is_empty() {
-            progress.lock().unwrap().finish();
-            monitor.report();
-            return Err(anyhow::anyhow!(
-                "chunk replacement failed for {} page(s); previous chunks were preserved: {}",
-                failed.len(),
-                failed.join(" | ")
-            ));
-        }
-
-        progress.lock().unwrap().finish();
-        monitor.report();
-        Ok(total_inserted.load(std::sync::atomic::Ordering::Relaxed))
-    }
-}
-
-#[cfg(feature = "embeddings")]
-struct EmbedMonitor {
-    concurrency: usize,
-    successes: std::sync::atomic::AtomicU64,
-    errors: std::sync::atomic::AtomicU64,
-    total_latency_ms: std::sync::atomic::AtomicU64,
-    max_latency_ms: std::sync::atomic::AtomicU64,
-}
-
-#[cfg(feature = "embeddings")]
-impl EmbedMonitor {
-    fn new(concurrency: usize) -> Self {
-        Self {
-            concurrency,
-            successes: std::sync::atomic::AtomicU64::new(0),
-            errors: std::sync::atomic::AtomicU64::new(0),
-            total_latency_ms: std::sync::atomic::AtomicU64::new(0),
-            max_latency_ms: std::sync::atomic::AtomicU64::new(0),
-        }
-    }
-
-    fn record_success(&self, elapsed: std::time::Duration) {
-        let ms = elapsed.as_millis() as u64;
-        self.successes
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.total_latency_ms
-            .fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
-        let mut current = self
-            .max_latency_ms
-            .load(std::sync::atomic::Ordering::Relaxed);
-        while ms > current {
-            match self.max_latency_ms.compare_exchange_weak(
-                current,
-                ms,
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(v) => current = v,
-            }
-        }
-    }
-
-    fn record_error(&self) {
-        self.errors
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    fn report(&self) {
-        let successes = self.successes.load(std::sync::atomic::Ordering::Relaxed);
-        let errors = self.errors.load(std::sync::atomic::Ordering::Relaxed);
-        let total = successes + errors;
-        if total == 0 {
-            return;
-        }
-        let avg_ms = self
-            .total_latency_ms
-            .load(std::sync::atomic::Ordering::Relaxed)
-            / successes.max(1);
-        let max_ms = self
-            .max_latency_ms
-            .load(std::sync::atomic::Ordering::Relaxed);
-        let error_rate = (errors as f64 / total as f64) * 100.0;
-
-        let health = if error_rate > 10.0 {
-            "⚠️  HIGH ERRORS"
-        } else if avg_ms > 5000 {
-            "⚠️  SLOW"
-        } else if avg_ms > 2000 {
-            "⚡ MODERATE"
-        } else {
-            "✅ HEALTHY"
-        };
-
-        tracing::info!(
-            health = health,
-            concurrency = self.concurrency,
-            requests = total,
-            errors = errors,
-            error_rate_pct = format!("{:.1}", error_rate),
-            avg_latency_ms = avg_ms,
-            max_latency_ms = max_ms,
-            "embedding server status"
-        );
-    }
-}
+mod embed_pipeline;
 
 #[cfg(test)]
 mod tests {
@@ -658,6 +274,60 @@ mod tests {
             last_modified: None,
             unchanged: false,
         }
+    }
+
+    #[tokio::test]
+    async fn test_layer2_skip_on_matching_hash_and_pipeline() -> anyhow::Result<()> {
+        let client = DbClient::connect_mem().await?;
+        client
+            .use_ns_db("test", &crate::db::unique_test_db())
+            .await?;
+        client.bootstrap().await?;
+        let output = SurrealOutput::new(client.clone(), "https://example.com", Some("g"));
+
+        let mut r = result("https://example.com/a", vec![], None);
+        r.content = "original content".to_string();
+        r.content_hash = Some(crate::tools::common::content_hash(&r.content));
+        output.emit_results(&[r.clone()]).await?;
+
+        // Same hash + pipeline → skipped even if the payload differs:
+        // stored content must NOT be rewritten.
+        let mut r2 = r.clone();
+        r2.content = "different payload, same hash".to_string();
+        let (ids, skipped) = output.emit_pages_batch(&[r2]).await?;
+        assert!(
+            skipped.contains("https://example.com/a"),
+            "layer-2 must skip"
+        );
+        assert!(ids.contains_key("https://example.com/a"));
+        let mut resp = client
+            .query("SELECT content FROM ONLY page:['g', 'https://example.com/a']")
+            .await?;
+        let row: Option<serde_json::Value> = resp.take(0)?;
+        let row = row.expect("page exists");
+        assert_eq!(row["content"], "original content", "skip must not rewrite");
+
+        // Stale pipeline version forces reprocessing even with matching hash.
+        client
+            .query("UPDATE page:['g', 'https://example.com/a'] SET pipeline_version = 'old'")
+            .await?
+            .check()?;
+        let (_, skipped) = output.emit_pages_batch(&[r.clone()]).await?;
+        assert!(skipped.is_empty(), "pipeline mismatch must reprocess");
+
+        // Different content hash forces reprocessing.
+        let mut r3 = r.clone();
+        r3.content = "new content".to_string();
+        r3.content_hash = Some(crate::tools::common::content_hash(&r3.content));
+        let (_, skipped) = output.emit_pages_batch(&[r3]).await?;
+        assert!(skipped.is_empty(), "hash mismatch must reprocess");
+        let mut resp = client
+            .query("SELECT content FROM ONLY page:['g', 'https://example.com/a']")
+            .await?;
+        let row: Option<serde_json::Value> = resp.take(0)?;
+        let row = row.expect("page exists");
+        assert_eq!(row["content"], "new content");
+        Ok(())
     }
 
     #[tokio::test]

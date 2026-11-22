@@ -1,0 +1,333 @@
+//! State-mutating database writes (CQRS command side).
+
+use anyhow::Result;
+
+use crate::db::DbClient;
+use crate::db::models::{LinkRecord, PageRecord};
+
+impl DbClient {
+    /// Insert or update a crawled page record.
+    ///
+    /// UPSERT by compound ID `page:[group, url]` — identity is the key itself,
+    /// so no unique index or duplicate-key handling is needed. Delegates to
+    /// the batch path so single and batch inserts share one implementation.
+    pub async fn insert_page(&self, record: &PageRecord) -> Result<surrealdb::types::RecordId> {
+        let mut map = self
+            .insert_pages_batch(std::slice::from_ref(record))
+            .await?;
+        Ok(map
+            .remove(&record.url)
+            .expect("batch upsert returns the inserted page id"))
+    }
+
+    /// Batch upsert multiple page records in a single query.
+    ///
+    /// UPSERT by compound ID `page:[group, url]`; the URL-to-ID map is
+    /// computed client-side, so no rows need to be read back.
+    pub async fn insert_pages_batch(
+        &self,
+        records: &[PageRecord],
+    ) -> Result<std::collections::HashMap<String, surrealdb::types::RecordId>> {
+        if records.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+
+        let mut statements = Vec::with_capacity(records.len());
+        for (i, _) in records.iter().enumerate() {
+            statements.push(format!(
+                "UPSERT $id{i} SET `group` = $group{i}, url = $url{i}, \
+                 title = $title{i}, content = $content{i}, depth = $depth{i}, \
+                 format = $format{i}, crawled_at = $crawled_at{i}, meta = $meta{i}, \
+                 etag = $etag{i}, last_modified = $last_modified{i}, \
+                 content_hash = $content_hash{i}, \
+                 pipeline_version = $pipeline_version{i}"
+            ));
+        }
+        let sql = statements.join(";");
+        let mut query = self.query(&sql);
+        let mut map = std::collections::HashMap::with_capacity(records.len());
+        for (i, record) in records.iter().enumerate() {
+            let id = super::ids::page_id(&record.group, &record.url);
+            map.insert(record.url.clone(), id.clone());
+            query = query.bind((format!("id{i}"), id));
+            query = query.bind((format!("group{i}"), record.group.clone()));
+            query = query.bind((format!("url{i}"), record.url.clone()));
+            query = query.bind((format!("title{i}"), record.title.clone()));
+            query = query.bind((format!("content{i}"), record.content.clone()));
+            query = query.bind((format!("depth{i}"), record.depth));
+            query = query.bind((format!("format{i}"), record.format.clone()));
+            query = query.bind((format!("crawled_at{i}"), record.crawled_at));
+            query = query.bind((format!("meta{i}"), record.meta.clone()));
+            query = query.bind((format!("etag{i}"), record.etag.clone()));
+            query = query.bind((format!("last_modified{i}"), record.last_modified.clone()));
+            query = query.bind((format!("content_hash{i}"), record.content_hash.clone()));
+            query = query.bind((
+                format!("pipeline_version{i}"),
+                record.pipeline_version.clone(),
+            ));
+        }
+        let response = query.await?;
+        response.check()?;
+        Ok(map)
+    }
+
+    /// Insert discovered links (graph edges) in a single batched query.
+    ///
+    /// Creates the relations `page -> discovered -> page` with group tag.
+    pub async fn insert_discovered(&self, links: &[LinkRecord]) -> Result<()> {
+        if links.is_empty() {
+            return Ok(());
+        }
+        let mut statements = Vec::with_capacity(links.len());
+        for (i, _) in links.iter().enumerate() {
+            statements.push(format!(
+                "RELATE $from{i}->discovered->$to{i} SET `group` = $group{i}, anchor_text = $anchor_text{i}, discovered_at = $discovered_at{i}"
+            ));
+        }
+        let sql = statements.join(";");
+        let mut query = self.query(&sql);
+        for (i, link) in links.iter().enumerate() {
+            query = query.bind((format!("from{i}"), link.from_page.clone()));
+            query = query.bind((format!("to{i}"), link.to_page.clone()));
+            query = query.bind((format!("group{i}"), link.group.clone()));
+            query = query.bind((format!("anchor_text{i}"), link.anchor_text.clone()));
+            query = query.bind((format!("discovered_at{i}"), link.discovered_at));
+        }
+        let mut response = query.await?;
+        // Retry semantics: a duplicate edge (unique idx_discovered_unique) is a
+        // successful no-op — the relation already exists. Any other statement
+        // error fails the call.
+        let errors = response.take_errors();
+        let real_errors: Vec<String> = errors
+            .values()
+            .map(|e| e.to_string())
+            .filter(|m| !m.contains("idx_discovered_unique"))
+            .collect();
+        if !real_errors.is_empty() {
+            return Err(anyhow::anyhow!(
+                "insert_discovered failed: {}",
+                real_errors.join("; ")
+            ));
+        }
+        Ok(())
+    }
+
+    /// Update the structured metadata for a page by URL and group.
+    pub async fn update_page_meta(
+        &self,
+        group: &str,
+        url: &str,
+        meta: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let response = self
+            .query("UPDATE $id SET meta = $meta")
+            .bind(("id", super::ids::page_id(group, url)))
+            .bind(("meta", meta))
+            .await?;
+        response.check()?;
+        Ok(())
+    }
+
+    /// Refresh crawled_at for an unchanged page (no content/chunk writes).
+    pub async fn touch_page(&self, group: &str, url: &str) -> Result<()> {
+        let response = self
+            .query("UPDATE $id SET crawled_at = time::now()")
+            .bind(("id", super::ids::page_id(group, url)))
+            .await?;
+        response.check()?;
+        Ok(())
+    }
+
+    /// Record attempted URLs (success and failure) in `crawl_url`.
+    /// Every attempted URL gets a durable record with diagnostics.
+    pub async fn upsert_crawl_urls(
+        &self,
+        group: &str,
+        job: Option<&surrealdb::types::RecordId>,
+        results: &[crate::output::CrawlResult],
+        page_ids: &std::collections::HashMap<String, surrealdb::types::RecordId>,
+    ) -> Result<()> {
+        if results.is_empty() {
+            return Ok(());
+        }
+        let mut statements = Vec::with_capacity(results.len());
+        for (i, _) in results.iter().enumerate() {
+            statements.push(format!(
+                "UPSERT $id{i} SET `group` = $group{i}, url = $url{i}, \
+                 depth = $depth{i}, http_status = $status{i}, error = $error{i}, \
+                 backend = $backend{i}, index_status = $index_status{i}, \
+                 page = $page{i}, job = $job{i}, last_seen = time::now()"
+            ));
+        }
+        let sql = statements.join(";");
+        let mut query = self.query(&sql);
+        for (i, r) in results.iter().enumerate() {
+            let failed = r.error.is_some();
+            query = query
+                .bind((format!("id{i}"), super::ids::crawl_url_id(group, &r.url)))
+                .bind((format!("group{i}"), group.to_string()))
+                .bind((format!("url{i}"), r.url.clone()))
+                .bind((format!("depth{i}"), r.depth as i64))
+                .bind((format!("status{i}"), r.http_status.map(|s| s as i64)))
+                .bind((format!("error{i}"), r.error.clone()))
+                .bind((format!("backend{i}"), Some("servo".to_string())))
+                .bind((
+                    format!("index_status{i}"),
+                    if failed { "failed" } else { "indexed" }.to_string(),
+                ))
+                .bind((format!("page{i}"), page_ids.get(&r.url).cloned()))
+                .bind((format!("job{i}"), job.cloned()));
+        }
+        let response = query.await?;
+        response.check()?;
+        Ok(())
+    }
+
+    /// Create a crawl_job record (status running) and return its ID.
+    /// ULID key keeps job history time-sorted.
+    pub async fn begin_crawl_job(
+        &self,
+        group: &str,
+        seed_url: &str,
+    ) -> Result<surrealdb::types::RecordId> {
+        let mut resp = self
+            .query(
+                "CREATE crawl_job:ulid() SET `group` = $group, seed_url = $seed_url, \
+                 status = 'running'",
+            )
+            .bind(("group", group.to_string()))
+            .bind(("seed_url", seed_url.to_string()))
+            .await?;
+        let raw: Vec<serde_json::Value> = resp.take(0)?;
+        raw.into_iter()
+            .next()
+            .and_then(|v| v["id"].as_str().map(|s| s.to_string()))
+            .and_then(|s| surrealdb::types::RecordId::parse_simple(&s).ok())
+            .ok_or_else(|| anyhow::anyhow!("crawl_job id missing after create"))
+    }
+
+    /// Mark a crawl_job finished with final counts.
+    pub async fn finish_crawl_job(
+        &self,
+        job: &surrealdb::types::RecordId,
+        stats: crate::output::JobStats,
+    ) -> Result<()> {
+        let response = self
+            .query(
+                "UPDATE $job SET status = $status, finished_at = time::now(), \
+                 total = $total, successful = $successful, errors = $errors",
+            )
+            .bind(("job", job.clone()))
+            .bind((
+                "status",
+                if stats.failed { "failed" } else { "completed" }.to_string(),
+            ))
+            .bind(("total", stats.total as i64))
+            .bind(("successful", stats.successful as i64))
+            .bind(("errors", stats.errors as i64))
+            .await?;
+        response.check()?;
+        Ok(())
+    }
+}
+
+/// Bulk chunk upsert: zip a native `$ids` array with a native `$records`
+/// array server-side (one statement + two bound arrays, not N statements).
+/// MERGE applies the chunk fields; the record ID comes from `$ids[$i]`.
+#[cfg(feature = "embeddings")]
+const CHUNK_UPSERT_SQL: &str =
+    "FOR $i IN array::range(0, array::len($records)) { UPSERT $ids[$i] MERGE $records[$i]; }";
+
+/// Compound chunk IDs (`chunk:[page_id, chunk_index]`) for a batch, in order.
+#[cfg(feature = "embeddings")]
+fn chunk_ids(chunks: &[crate::db::models::ChunkRecord]) -> Vec<surrealdb::types::RecordId> {
+    chunks
+        .iter()
+        .map(|c| super::ids::chunk_id(&c.page, c.chunk_index as i64))
+        .collect()
+}
+
+#[cfg(feature = "embeddings")]
+impl DbClient {
+    /// Insert chunks for a page, batched in groups of 500 to avoid
+    /// SurrealDB HNSW index thrashing. Every chunk is inserted — nothing
+    /// is silently dropped.
+    pub async fn insert_chunks(&self, chunks: &[crate::db::models::ChunkRecord]) -> Result<()> {
+        const MAX_PER_BATCH: usize = 500;
+        for batch in chunks.chunks(MAX_PER_BATCH) {
+            self.insert_chunk_batch(batch).await?;
+        }
+        Ok(())
+    }
+
+    async fn insert_chunk_batch(&self, chunks: &[crate::db::models::ChunkRecord]) -> Result<()> {
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        let query = self
+            .query(CHUNK_UPSERT_SQL)
+            .bind(("ids", chunk_ids(chunks)))
+            .bind(("records", chunks.to_vec()));
+        let response = tokio::time::timeout(std::time::Duration::from_secs(120), query)
+            .await
+            .map_err(|_| {
+                crate::Error::InvalidInput("chunk insert timed out after 120s".into())
+            })??;
+        response.check()?;
+        Ok(())
+    }
+
+    /// Delete all chunks for a specific page.
+    ///
+    /// Chunk IDs are `chunk:[page_id, chunk_index]`, so this is a prefix
+    /// range delete over the primary key — no secondary index needed.
+    pub async fn delete_chunks_for_page(&self, page_id: &surrealdb::types::RecordId) -> Result<()> {
+        let response = self
+            .query("DELETE chunk:[$page_id, 0]..=[$page_id, $max]")
+            .bind(("page_id", page_id.clone()))
+            .bind(("max", i64::MAX))
+            .await?;
+        response.check()?;
+        Ok(())
+    }
+
+    /// Atomically replace all chunks for a page in a single transaction.
+    /// A failed insert preserves the previous generation.
+    ///
+    /// Only the stale tail (`new_len..`) is deleted; chunks `0..new_len` are
+    /// upserted in place (S-7), avoiding a full delete+reinsert of every chunk.
+    pub async fn replace_chunks_for_page(
+        &self,
+        page_id: &surrealdb::types::RecordId,
+        chunks: &[crate::db::models::ChunkRecord],
+    ) -> Result<()> {
+        if chunks.is_empty() {
+            return self.delete_chunks_for_page(page_id).await;
+        }
+        let sql = format!(
+            "BEGIN;
+             DELETE chunk:[$page_id, $new_len]..=[$page_id, $max];
+             {CHUNK_UPSERT_SQL};
+             COMMIT;"
+        );
+        let query = self
+            .query(&sql)
+            .bind(("page_id", page_id.clone()))
+            .bind(("new_len", chunks.len() as i64))
+            .bind(("max", i64::MAX))
+            .bind(("ids", chunk_ids(chunks)))
+            .bind(("records", chunks.to_vec()));
+        let response = tokio::time::timeout(std::time::Duration::from_secs(120), query)
+            .await
+            .map_err(|_| {
+                crate::Error::InvalidInput("chunk replacement timed out after 120s".into())
+            })??;
+        response.check()?;
+        Ok(())
+    }
+
+    /// Ensure the HNSW vector index matches the expected dimension.
+    pub async fn ensure_embeddings_index(&self, dimension: usize) -> Result<()> {
+        super::schema::ensure_hnsw_index(self, dimension).await
+    }
+}

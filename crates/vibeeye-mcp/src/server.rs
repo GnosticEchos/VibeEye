@@ -218,14 +218,9 @@ impl VibeEyeMcp {
         &self,
         Parameters(args): Parameters<DbQueryParams>,
     ) -> Result<CallToolResult, McpError> {
-        let provider = load_embedding_provider().await?;
-        let embedding = provider
-            .embed_single(&args.query)
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let results = self
             .db
-            .knn_search(args.group.as_deref(), &embedding, args.limit as usize)
+            .vector_search_text(args.group.as_deref(), &args.query, args.limit as usize)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         text_result(&results)
@@ -239,43 +234,21 @@ impl VibeEyeMcp {
         &self,
         Parameters(args): Parameters<DbHybridParams>,
     ) -> Result<CallToolResult, McpError> {
-        let provider = load_embedding_provider().await?;
-        let embedding = provider
-            .embed_single(&args.query)
+        let mode: vibeeye_app::db::HybridMode = args
+            .mode
+            .parse()
+            .map_err(|e: String| McpError::invalid_params(e, None))?;
+        let results = self
+            .db
+            .hybrid_search_text(
+                args.group.as_deref(),
+                &args.query,
+                mode,
+                args.bm25_limit as usize,
+                args.limit as usize,
+            )
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let results = match args.mode.as_str() {
-            "cascade" => {
-                self.db
-                    .hybrid_search(
-                        args.group.as_deref(),
-                        &args.query,
-                        &embedding,
-                        args.bm25_limit as usize,
-                        args.limit as usize,
-                    )
-                    .await
-            }
-            "rrf" => {
-                self.db
-                    .rrf_search(
-                        args.group.as_deref(),
-                        &args.query,
-                        &embedding,
-                        args.bm25_limit as usize,
-                        args.limit as usize,
-                        args.limit as usize,
-                    )
-                    .await
-            }
-            other => {
-                return Err(McpError::invalid_params(
-                    format!("unknown mode '{other}'; expected cascade or rrf"),
-                    None,
-                ));
-            }
-        }
-        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         text_result(&results)
     }
 }
@@ -329,14 +302,6 @@ fn text_result<T: serde::Serialize>(output: &T) -> Result<CallToolResult, McpErr
     ]))
 }
 
-#[cfg(feature = "embeddings")]
-async fn load_embedding_provider() -> Result<vibeeye_app::embed::EmbeddingProvider, McpError> {
-    let config = vibeeye_app::config::embeddings::load_embedding_config()
-        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-    vibeeye_app::embed::EmbeddingProvider::new(&config)
-        .map_err(|e| McpError::internal_error(e.to_string(), None))
-}
-
 pub async fn serve() -> anyhow::Result<()> {
     // stdout carries MCP protocol messages; logs must go to stderr.
     tracing_subscriber::fmt()
@@ -346,11 +311,8 @@ pub async fn serve() -> anyhow::Result<()> {
 
     #[cfg(feature = "surrealdb")]
     let handler = {
-        let db_url = vibeeye_app::config::resolve_db_url();
-        let client = vibeeye_app::db::DbClient::connect(&db_url).await?;
-        client.use_ns_db("vibeeye", "crawl").await?;
-        // Same startup contract as the CLI: schema must exist and be current.
-        client.bootstrap().await?;
+        // Same startup contract as the CLI: connect, select ns/db, bootstrap.
+        let client = vibeeye_app::db::DbClient::connect_default().await?;
         VibeEyeMcp::new(client)
     };
     #[cfg(not(feature = "surrealdb"))]

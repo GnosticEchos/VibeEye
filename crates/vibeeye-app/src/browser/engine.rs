@@ -8,14 +8,14 @@ use std::time::Duration;
 /// Protected by a mutex so parallel tests only attempt init once.
 static SERVO_POSSIBLE: Mutex<bool> = Mutex::new(true);
 
-use servo::{
-    EventLoopWaker, Preferences, Servo, ServoBuilder, WebView, WebViewBuilder, WebViewDelegate,
-};
 use servo::{RenderingContext, SoftwareRenderingContext};
+use servo::{Servo, ServoBuilder, WebView, WebViewBuilder};
 use tokio::sync::oneshot;
 use tracing::{debug, error, info, trace, warn};
 use url::Url;
 
+use super::delegate::{EventLoopWakerImpl, HeadlessWebViewDelegate};
+use super::prefs;
 use crate::{Error, Result};
 use vibeeye_core::Viewport;
 
@@ -151,8 +151,7 @@ impl ServoEngine {
     pub fn shutdown(&mut self) {
         let _ = self.cmd_tx.send(EngineCommand::Shutdown);
         if let Some(thread) = self.thread.take() {
-            // Poll with a 10 s timeout so we don't hang forever if Servo's
-            // C++ background threads deadlock during teardown.
+            // Poll with a 10 s timeout in case Servo's C++ threads deadlock.
             let start = std::time::Instant::now();
             while !thread.is_finished() {
                 if start.elapsed() > Duration::from_secs(10) {
@@ -214,17 +213,7 @@ fn run_engine(
         .map_err(|e| Error::Browser(format!("make_current: {e:?}")))?;
 
     let devtools_enabled = std::env::var("VIBEYE_DEVTOOLS").is_ok();
-    let preferences = Preferences {
-        network_http_proxy_uri: String::new(),
-        network_https_proxy_uri: String::new(),
-        devtools_server_enabled: devtools_enabled,
-        devtools_server_listen_address: if devtools_enabled {
-            "127.0.0.1:0".to_string()
-        } else {
-            String::new()
-        },
-        ..Preferences::default()
-    };
+    let preferences = prefs::build_preferences(devtools_enabled);
 
     // Servo's networking stack uses rustls for HTTPS.  rustls 0.23+
     // requires an explicit process-level CryptoProvider installation.
@@ -246,13 +235,20 @@ fn run_engine(
     }
 
     let mut active_webview: Option<WebView> = None;
+    let mut navigations: u64 = 0;
 
     loop {
         user_event_triggered.store(false, Ordering::Relaxed);
         servo.spin_event_loop();
 
         while let Ok(cmd) = cmd_rx.try_recv() {
-            if !handle_command(&servo, cmd, &mut active_webview, &rendering_context) {
+            if !handle_command(
+                &servo,
+                cmd,
+                &mut active_webview,
+                &rendering_context,
+                &mut navigations,
+            ) {
                 return Ok(());
             }
         }
@@ -262,7 +258,13 @@ fn run_engine(
         // longer busy-spins a core.
         match cmd_rx.recv_timeout(Duration::from_millis(50)) {
             Ok(cmd) => {
-                if !handle_command(&servo, cmd, &mut active_webview, &rendering_context) {
+                if !handle_command(
+                    &servo,
+                    cmd,
+                    &mut active_webview,
+                    &rendering_context,
+                    &mut navigations,
+                ) {
                     return Ok(());
                 }
             }
@@ -279,6 +281,7 @@ fn handle_command(
     cmd: EngineCommand,
     active_webview: &mut Option<WebView>,
     rendering_context: &Rc<dyn RenderingContext>,
+    navigations: &mut u64,
 ) -> bool {
     match cmd {
         EngineCommand::Navigate {
@@ -292,6 +295,7 @@ fn handle_command(
                 active_webview,
                 &url,
                 load_timeout,
+                navigations,
             );
             let _ = respond.send(result);
             true
@@ -336,12 +340,12 @@ fn navigate_cmd(
     active_webview: &mut Option<WebView>,
     url: &str,
     load_timeout: Duration,
+    navigations: &mut u64,
 ) -> Result<String> {
     let parsed = Url::parse(url).map_err(|e| Error::Navigation(format!("invalid URL: {e}")))?;
 
-    // Drop the old webview before creating a new one so Servo can
-    // reclaim DOM, JS heap, and rendering resources. Without this,
-    // long crawls leak gigabytes of memory and eventually get OOM-killed.
+    // Drop the old webview first so Servo reclaims DOM/JS/render resources;
+    // without this, long crawls leak gigabytes and get OOM-killed.
     if let Some(old) = active_webview.take() {
         drop(old);
         for _ in 0..10 {
@@ -370,10 +374,8 @@ fn navigate_cmd(
         std::thread::yield_now();
     }
 
-    // Extra spins after load completes to let the script thread
-    // finish stylesheet / render-blocking bookkeeping before
-    // we run JS that may touch the DOM. Helps avoid upstream
-    // Servo assertion failures in decrement_*_count.
+    // Extra spins let the script thread finish stylesheet/render-blocking
+    // bookkeeping before JS touches the DOM (avoids decrement_*_count asserts).
     for _ in 0..20 {
         servo.spin_event_loop();
         std::thread::yield_now();
@@ -385,6 +387,18 @@ fn navigate_cmd(
         .unwrap_or_else(|| url.to_string());
 
     *active_webview = Some(webview);
+
+    // Every 250 navigations, drop HTTP cache + cookies to bound long-crawl memory.
+    *navigations += 1;
+    if (*navigations).is_multiple_of(250) {
+        servo.network_manager().clear_cache();
+        servo.site_data_manager().clear_cookies(None);
+        debug!(
+            navigations = *navigations,
+            "cleared network cache and cookies"
+        );
+    }
+
     Ok(final_url)
 }
 
@@ -428,68 +442,8 @@ fn eval_js_cmd(servo: &Servo, active_webview: &Option<WebView>, script: &str) ->
 }
 
 fn get_dom_links_cmd(servo: &Servo, active_webview: &Option<WebView>) -> Result<Vec<String>> {
-    let script = r#"
-        Array.from(document.querySelectorAll('a[href]'))
-            .map(a => a.href)
-            .filter(h => h && !h.startsWith('javascript:') && !h.startsWith('#'))
-    "#;
-
-    let result = eval_js_cmd(servo, active_webview, script)?;
-
-    // The result is a JS array serialized by SpiderMonkey.
-    // In practice servo::JSValue::to_string() on arrays gives something like
-    // "https://a.com,https://b.com" or "a,b" — handle both.
-    let links: Vec<String> = result
-        .trim_matches(['[', ']'])
-        .split(',')
-        .map(|s| s.trim().trim_matches('"').to_string())
-        .filter(|s| !s.is_empty() && s.starts_with("http"))
-        .collect();
-
-    trace!(link_count = links.len(), "extracted dom links");
-    Ok(links)
-}
-
-// ------------------------------------------------------------------
-//  Event loop waker
-// ------------------------------------------------------------------
-
-#[derive(Clone)]
-struct EventLoopWakerImpl(Arc<AtomicBool>);
-
-impl EventLoopWaker for EventLoopWakerImpl {
-    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
-        Box::new(self.clone())
-    }
-
-    fn wake(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
-// ------------------------------------------------------------------
-//  WebView delegate (headless — all no-ops)
-// ------------------------------------------------------------------
-
-#[derive(Default)]
-struct HeadlessWebViewDelegate;
-
-impl WebViewDelegate for HeadlessWebViewDelegate {
-    fn notify_url_changed(&self, _webview: WebView, _url: Url) {
-        debug!("URL changed");
-    }
-
-    fn notify_load_status_changed(&self, _webview: WebView, status: servo::LoadStatus) {
-        debug!(?status, "load status changed");
-    }
-
-    fn notify_new_frame_ready(&self, _webview: WebView) {
-        // Fires per rendered frame; trace-only to avoid unbounded DEBUG volume
-        // during crawls (observed: 6.6 GB of logs for one crawl).
-        trace!("new frame ready");
-    }
-
-    fn notify_crashed(&self, _webview: WebView, _reason: String, _backtrace: Option<String>) {
-        warn!("webview crashed: {_reason}");
-    }
+    let webview = active_webview
+        .as_ref()
+        .ok_or_else(|| Error::Browser("no active webview".to_string()))?;
+    crate::browser::navigation::extract_dom_links(servo, webview)
 }

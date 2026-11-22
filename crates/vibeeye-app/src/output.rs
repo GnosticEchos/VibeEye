@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
+use vibeeye_core::ContentFormat;
 
 /// Result emitted for each successfully crawled page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +40,61 @@ pub struct CrawlResult {
     /// sinks must not re-embed or re-chunk it.
     #[serde(default)]
     pub unchanged: bool,
+}
+
+impl CrawlResult {
+    /// An error result with no content (fetch/navigation failure). Shared by
+    /// the crawl and batch drivers so the empty-result shape lives once.
+    pub fn failed(url: &str, depth: u32, format: &ContentFormat, error: &str) -> Self {
+        Self {
+            url: url.to_string(),
+            depth,
+            content: String::new(),
+            format: format.as_str().to_string(),
+            title: None,
+            links_found: 0,
+            error: Some(error.to_string()),
+            http_status: None,
+            local_storage: None,
+            meta: None,
+            links: Vec::new(),
+            content_hash: None,
+            etag: None,
+            last_modified: None,
+            unchanged: false,
+        }
+    }
+
+    /// An error result that preserves an already-captured page's diagnostics
+    /// (status, title, freshness) when extraction itself fails. Only the
+    /// servo-gated crawl/batch drivers produce a `PageCapture`.
+    #[cfg(feature = "servo")]
+    pub fn from_failed_capture(
+        capture: &crate::tools::common::PageCapture,
+        depth: u32,
+        format: &ContentFormat,
+        meta: Option<serde_json::Value>,
+        links_found: usize,
+        error: &str,
+    ) -> Self {
+        Self {
+            url: capture.url.clone(),
+            depth,
+            content: String::new(),
+            format: format.as_str().to_string(),
+            title: capture.title.clone(),
+            links_found,
+            error: Some(error.to_string()),
+            http_status: capture.http_status,
+            local_storage: capture.local_storage.clone(),
+            meta,
+            links: Vec::new(),
+            content_hash: capture.content_hash.clone(),
+            etag: capture.etag.clone(),
+            last_modified: capture.last_modified.clone(),
+            unchanged: false,
+        }
+    }
 }
 
 /// Freshness state of a previously persisted page (6.7).
@@ -80,6 +136,14 @@ pub trait CrawlOutput: Send + Sync + std::fmt::Debug {
     /// entirely; a matching content hash skips re-chunking/re-embedding.
     /// Default: None (no freshness tracking).
     async fn freshness(&self, _url: &str) -> Option<PageFreshness> {
+        None
+    }
+
+    /// Current extraction pipeline version, if the sink tracks one. A Layer-1
+    /// freshness skip must also match this: a pipeline change (extractor or
+    /// chunker fix) invalidates stored content even when the source HTML is
+    /// unchanged. Default: None (no pipeline tracking).
+    fn pipeline_version(&self) -> Option<String> {
         None
     }
 }

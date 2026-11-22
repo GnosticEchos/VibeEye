@@ -59,6 +59,21 @@ impl DbClient {
         schema::bootstrap(&self.inner).await
     }
 
+    /// Connect, select namespace/database, and bootstrap in one call — the
+    /// shared startup sequence for CLI and MCP entry points (DRY-4).
+    pub async fn connect_ready(url: &str, ns: &str, db: &str) -> Result<Self> {
+        let client = Self::connect(url).await?;
+        client.use_ns_db(ns, db).await?;
+        client.bootstrap().await?;
+        Ok(client)
+    }
+
+    /// Connect to the configured default endpoint (`vibeeye`/`crawl`), ready
+    /// for queries. Resolves the URL from config/env like the CLI does.
+    pub async fn connect_default() -> Result<Self> {
+        Self::connect_ready(&crate::config::resolve_db_url(), "vibeeye", "crawl").await
+    }
+
     /// Remove all data for a specific group.
     ///
     /// Batched deletes (5k rows/round): a single transaction over a large
@@ -68,23 +83,31 @@ impl DbClient {
     pub async fn reset_group(&self, group: &str) -> Result<()> {
         const BATCH: i64 = 5000;
         for table in ["chunk", "discovered", "crawl_url", "page", "crawl_job"] {
+            // Compound-ID tables scan a primary-key prefix range; discovered
+            // and crawl_job keep their indexed group filter.
+            let source = match table {
+                "page" => "page:[$group]..=[$group, ..]".to_string(),
+                "crawl_url" => "crawl_url:[$group]..=[$group, ..]".to_string(),
+                "chunk" => "chunk:[page:[$group, NONE], 0]..=[page:[$group, ..], $max]".to_string(),
+                _ => format!("{table} WHERE `group` = $group"),
+            };
             loop {
                 // SurrealDB 4.0: DELETE returns an empty result, so loop on
                 // the remaining count, not on deleted rows.
                 let resp = self
                     .inner
-                    .query(format!(
-                        "DELETE (SELECT id FROM {table} WHERE `group` = $group LIMIT {BATCH});"
-                    ))
+                    .query(format!("DELETE (SELECT id FROM {source} LIMIT {BATCH});"))
                     .bind(("group", group.to_string()))
+                    .bind(("max", i64::MAX))
                     .await?;
                 resp.check()?;
                 let mut resp = self
                     .inner
                     .query(format!(
-                        "SELECT VALUE count() FROM ONLY (SELECT 1 FROM {table} WHERE `group` = $group LIMIT 1) GROUP ALL"
+                        "SELECT VALUE count() FROM ONLY (SELECT 1 FROM {source} LIMIT 1) GROUP ALL"
                     ))
                     .bind(("group", group.to_string()))
+                    .bind(("max", i64::MAX))
                     .await?;
                 let remaining: Option<i64> = resp.take(0)?;
                 if remaining.unwrap_or(0) == 0 {
@@ -109,6 +132,11 @@ impl DbClient {
             "REMOVE TABLE IF EXISTS crawl_url",
             "REMOVE TABLE IF EXISTS crawl_job",
             "REMOVE TABLE IF EXISTS db_metadata",
+            // SurrealKit catalog: clear stale entity/rollout/seed bookkeeping
+            // so a re-bootstrap starts from a clean slate (S-9).
+            "REMOVE TABLE IF EXISTS __entity",
+            "REMOVE TABLE IF EXISTS __rollout",
+            "REMOVE TABLE IF EXISTS __seed",
             "REMOVE ANALYZER IF EXISTS doc_analyzer",
         ] {
             let response = self.inner.query(stmt).await?;

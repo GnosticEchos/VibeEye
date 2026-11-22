@@ -54,11 +54,21 @@ fn main() -> Result<()> {
 async fn async_main() -> Result<()> {
     let cli = Cli::parse();
 
-    if cli.verbose {
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .init();
-    }
+    // Per-crate filtering: -v debugs VibeEye only. A global DEBUG level
+    // floods the log with Servo internals (style/selectors/html5ever emit
+    // ~100k lines per page). RUST_LOG overrides both defaults.
+    let default_filter = if cli.verbose {
+        "warn,vibe_eye=debug,vibeeye_app=debug,vibeeye_cli=debug,vibeeye_core=debug"
+    } else {
+        "off,vibe_eye=info,vibeeye_app=info,vibeeye_cli=info"
+    };
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter));
+    // Logs go to stderr: stdout is reserved for JSON/JSONL results.
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 
     if let Some(command) = cli.command {
         commands::run(command).await?;

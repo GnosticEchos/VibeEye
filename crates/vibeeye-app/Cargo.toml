@@ -22,6 +22,7 @@ schemars = { workspace = true }
 
 # Browser engine (constrained by spec C-01)
 servo = { workspace = true, optional = true }
+content-security-policy = { workspace = true, optional = true }
 url = { workspace = true }
 dpi = { workspace = true }
 rustls = { workspace = true }
@@ -46,7 +47,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 quick-xml = { version = "0.42", features = ["serialize"] }
 toml = "1.1"
 sha2 = { workspace = true }
-dirs = "7"
+dirs = { workspace = true }
 
 # Time handling
 chrono = { workspace = true }
@@ -65,7 +66,7 @@ spider = { workspace = true, optional = true }
 
 [features]
 default = []
-servo = ["dep:servo"]
+servo = ["dep:servo", "dep:content-security-policy"]
 surrealdb = ["dep:surrealdb"]
 embeddings = ["surrealdb", "dep:indicatif", "dep:comfy-table", "dep:dotenvy"]
 # Phase 6.4 prototype: Spider HTTP-first crawl driver (no Chrome).

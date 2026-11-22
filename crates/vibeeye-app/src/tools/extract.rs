@@ -73,11 +73,7 @@ impl TypedTool for ExtractTool {
     }
 }
 
-/// Parse format string to ContentFormat
+/// Parse format string to ContentFormat (unknown values fall back to Markdown).
 fn parse_format(format: &str) -> ContentFormat {
-    match format {
-        "html" => ContentFormat::Html,
-        "text" => ContentFormat::Text,
-        _ => ContentFormat::Markdown,
-    }
+    format.parse().unwrap_or(ContentFormat::Markdown)
 }

@@ -39,6 +39,20 @@ async fn import_surql(db: &DbClient, group: &str, path: &Path) -> Result<()> {
     // Validate every statement in the response; statement-level errors
     // (e.g. parse failures) are returned here, unlike the top-level Future.
     response.check()?;
+    // Normalize random-ID pages to compound IDs (page:[group, url]) so
+    // group-scoped operations (stats, freshness, reset) can see them.
+    let response = db
+        .query(
+            "FOR $r IN (SELECT *, id AS old_id OMIT id FROM page) {
+                 LET $expected = type::record('page', [$r.`group`, $r.url]);
+                 IF $r.old_id != $expected {
+                     UPSERT $expected MERGE object::remove($r, 'old_id');
+                     DELETE $r.old_id;
+                 };
+             };",
+        )
+        .await?;
+    response.check()?;
     Ok(())
 }
 

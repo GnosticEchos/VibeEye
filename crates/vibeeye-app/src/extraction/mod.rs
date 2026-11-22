@@ -115,7 +115,28 @@ fn remove_nav_and_analytics_noise(text: &str) -> String {
         }
     }
 
-    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+    // Line-preserving cleanup: trim trailing horizontal whitespace per line
+    // and collapse 3+ consecutive newlines to a blank line. Full whitespace
+    // collapsing would destroy Markdown headings, code blocks, and tables.
+    let trimmed: Vec<&str> = cleaned
+        .lines()
+        .map(|line| line.trim_end_matches([' ', '\t']))
+        .collect();
+    let joined = trimmed.join("\n");
+    let mut out = String::with_capacity(joined.len());
+    let mut newline_run = 0;
+    for ch in joined.chars() {
+        if ch == '\n' {
+            newline_run += 1;
+            if newline_run <= 2 {
+                out.push(ch);
+            }
+        } else {
+            newline_run = 0;
+            out.push(ch);
+        }
+    }
+    out.trim().to_string()
 }
 
 /// Extract page title from raw HTML.
@@ -124,4 +145,47 @@ fn remove_nav_and_analytics_noise(text: &str) -> String {
 /// (handles `<title>`, Open Graph, and JSON-LD).
 pub fn extract_title(html: &str) -> Option<String> {
     dom::extract_metadata(html).ok().and_then(|meta| meta.title)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_extraction_preserves_newlines_and_headings() {
+        let html = "<html><body><h1>Title</h1><p>First paragraph.</p>\
+                    <h2>Section</h2><p>Second paragraph.</p>\
+                    <pre><code>line1\nline2</code></pre></body></html>";
+        let md = extract(html, ContentFormat::Markdown).unwrap();
+        assert!(md.contains('\n'), "markdown must keep line breaks: {md:?}");
+        assert!(
+            md.lines().any(|l| l.starts_with("# Title")),
+            "heading must start a line: {md:?}"
+        );
+        assert!(
+            md.lines().any(|l| l.starts_with("## Section")),
+            "subheading must start a line: {md:?}"
+        );
+    }
+
+    #[test]
+    fn markdown_extraction_collapses_excess_blank_lines() {
+        let html = "<html><body><p>a</p><br><br><br><br><p>b</p></body></html>";
+        let md = extract(html, ContentFormat::Markdown).unwrap();
+        assert!(!md.contains("\n\n\n"), "3+ newlines must collapse: {md:?}");
+    }
+
+    #[test]
+    fn text_extraction_stays_single_line() {
+        let html = "<html><body><h1>Title</h1><p>Some text.</p></body></html>";
+        let text = extract(html, ContentFormat::Text).unwrap();
+        assert!(!text.contains('\n'), "plain text stays collapsed: {text:?}");
+    }
+
+    #[test]
+    fn noise_removal_keeps_multiline_structure() {
+        let input = "# Heading\n\nBody text.  \n\n\n\nMore text.\t\n";
+        let cleaned = remove_nav_and_analytics_noise(input);
+        assert_eq!(cleaned, "# Heading\n\nBody text.\n\nMore text.");
+    }
 }

@@ -1,0 +1,193 @@
+//! Crawl frontier: queue construction, link discovery, robots and
+//! per-host rate limiting (split from crawl/mod.rs).
+
+use super::*;
+
+pub(super) async fn build_queue(
+    opts: &CrawlOptions,
+    seed_url: &str,
+) -> (VecDeque<(String, u32)>, HashSet<String>) {
+    let mut queue = VecDeque::new();
+    let mut visited = HashSet::new();
+
+    if opts.use_sitemap {
+        // Fetch sitemap from the seed URL path (e.g., https://example.com/docs → https://example.com/docs/sitemap.xml)
+        for url in sitemap::fetch_sitemap(seed_url).await {
+            let normalized = normalize_url(&url);
+            if !visited.contains(&normalized)
+                && opts.max_pages.is_none_or(|max| visited.len() < max)
+            {
+                visited.insert(normalized.clone());
+                queue.push_back((normalized, 0));
+            }
+        }
+    }
+
+    // Use curated seed URLs when provided, otherwise fall back to single url
+    let seeds: Vec<String> = if opts.seed_urls.is_empty() {
+        vec![opts.url.clone()]
+    } else {
+        opts.seed_urls.clone()
+    };
+
+    for url in &seeds {
+        let seed = normalize_url(url);
+        if !visited.contains(&seed) {
+            visited.insert(seed.clone());
+            queue.push_back((seed, 0));
+        }
+    }
+
+    (queue, visited)
+}
+
+pub(super) async fn load_robots(opts: &CrawlOptions, origin: &str) -> robots::RobotsTxt {
+    if opts.respect_robots {
+        robots::RobotsTxt::fetch(origin).await
+    } else {
+        robots::RobotsTxt::default()
+    }
+}
+
+/// Origin identity including non-default port: http://host[:port].
+pub(crate) fn origin_key(url: &Url) -> String {
+    let mut key = format!("{}://{}", url.scheme(), url.host_str().unwrap_or(""));
+    if let Some(port) = url.port() {
+        key.push_str(&format!(":{port}"));
+    }
+    key
+}
+
+pub(super) fn should_crawl_page(
+    depth: u32,
+    url: &str,
+    robots: &robots::RobotsTxt,
+    opts: &CrawlOptions,
+) -> bool {
+    if let Some(max_depth) = opts.max_depth
+        && depth > max_depth
+    {
+        return false;
+    }
+    !robots_blocks(robots, url)
+}
+
+pub(super) fn robots_blocks(robots: &robots::RobotsTxt, url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    let allowed = robots.is_allowed(parsed.path());
+    if !allowed {
+        tracing::debug!(%url, "blocked by robots.txt");
+    }
+    !allowed
+}
+
+pub(super) async fn apply_rate_limit(
+    url: &str,
+    opts: &CrawlOptions,
+    host_last_request: &mut HashMap<String, Instant>,
+) {
+    let Ok(parsed) = Url::parse(url) else { return };
+    let host = parsed.host_str().unwrap_or("").to_string();
+    let min_interval = Duration::from_secs_f64(1.0 / opts.requests_per_second.max(0.01));
+    if let Some(last) = host_last_request.get(&host) {
+        let elapsed = last.elapsed();
+        if elapsed < min_interval {
+            tokio::time::sleep(min_interval - elapsed).await;
+        }
+    }
+    host_last_request.insert(host, Instant::now());
+}
+
+#[cfg(test)]
+pub(super) fn enqueue_discovered(
+    html: &str,
+    depth: u32,
+    base_url: &Url,
+    opts: &CrawlOptions,
+    visited: &mut HashSet<String>,
+    queue: &mut VecDeque<(String, u32)>,
+) {
+    if let Some(max_depth) = opts.max_depth
+        && depth >= max_depth
+    {
+        return;
+    }
+    let links = extract_links(html, base_url);
+    enqueue_discovered_links(&links, depth, base_url, opts, visited, queue);
+}
+
+/// Metrics for understanding link discovery behavior.
+#[derive(Debug, Default)]
+pub(super) struct LinkDiscoveryMetrics {
+    total_links: usize,
+    same_origin_filtered: usize,
+    already_visited: usize,
+    max_discovered_limited: usize,
+    enqueued: usize,
+}
+
+impl LinkDiscoveryMetrics {
+    fn log(&self, url: &str) {
+        if self.total_links == 0 {
+            return;
+        }
+        debug!(
+            url,
+            total = self.total_links,
+            same_origin_filtered = self.same_origin_filtered,
+            already_visited = self.already_visited,
+            max_limited = self.max_discovered_limited,
+            enqueued = self.enqueued,
+            "link discovery metrics"
+        );
+    }
+}
+
+pub(super) fn enqueue_discovered_links(
+    links: &[String],
+    depth: u32,
+    base_url: &Url,
+    opts: &CrawlOptions,
+    visited: &mut HashSet<String>,
+    queue: &mut VecDeque<(String, u32)>,
+) {
+    if let Some(max_depth) = opts.max_depth
+        && depth >= max_depth
+    {
+        return;
+    }
+
+    let mut metrics = LinkDiscoveryMetrics {
+        total_links: links.len(),
+        ..Default::default()
+    };
+
+    for link in links {
+        if opts.same_origin && !is_same_origin(link, base_url) {
+            metrics.same_origin_filtered += 1;
+            continue;
+        }
+        let normalized = normalize_url(link);
+        let can_enqueue = !visited.contains(&normalized)
+            && opts
+                .max_discovered_urls
+                .is_none_or(|max| visited.len() < max);
+
+        if !can_enqueue {
+            if visited.contains(&normalized) {
+                metrics.already_visited += 1;
+            } else {
+                metrics.max_discovered_limited += 1;
+            }
+            continue;
+        }
+
+        visited.insert(normalized.clone());
+        queue.push_back((normalized, depth + 1));
+        metrics.enqueued += 1;
+    }
+
+    metrics.log(base_url.as_str());
+}

@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use surrealdb::types::RecordId;
+use surrealdb::types::SurrealValue;
 
 /// A crawled page stored in SurrealDB.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +38,32 @@ pub struct PageRecord {
     pub pipeline_version: Option<String>,
 }
 
+impl PageRecord {
+    /// Build a page record from a crawl result. Shared by single-page and
+    /// batch persistence so the field mapping lives in one place (DRY-2).
+    pub fn from_crawl_result(
+        group: &str,
+        result: &crate::output::CrawlResult,
+        pipeline_version: String,
+    ) -> Self {
+        Self {
+            id: None,
+            group: group.to_string(),
+            url: result.url.clone(),
+            title: result.title.clone().unwrap_or_default(),
+            content: result.content.clone(),
+            depth: result.depth as i32,
+            format: result.format.clone(),
+            crawled_at: Utc::now(),
+            meta: result.meta.clone(),
+            etag: result.etag.clone(),
+            last_modified: result.last_modified.clone(),
+            content_hash: result.content_hash.clone(),
+            pipeline_version: Some(pipeline_version),
+        }
+    }
+}
+
 /// A discovered link (graph edge) between two pages.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LinkRecord {
@@ -67,7 +94,8 @@ pub struct DbStats {
 }
 
 /// A chunk of page content with its embedding.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
 pub struct ChunkRecord {
     pub group: String,
     /// Record link to the parent page.

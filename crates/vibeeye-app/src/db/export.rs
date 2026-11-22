@@ -1,7 +1,7 @@
 //! Export crawl data to SurQL data-only format (vibeeye-export v1).
 //!
 //! Full-fidelity: page metadata, relation endpoints, and chunk vectors are
-//! preserved. Output is deterministic (ordered, offset-paginated) so backups
+//! preserved. Output is deterministic (ordered, keyset-paginated) so backups
 //! diff cleanly. Importing a file into a group other than the exported one is
 //! rejected by `import_surql`.
 
@@ -20,7 +20,7 @@ pub async fn export_group(
     writer: &mut (dyn Write + Send),
 ) -> Result<()> {
     let count: Option<i64> = db
-        .query("SELECT VALUE count() FROM ONLY (SELECT 1 FROM page WHERE `group` = $group LIMIT 1) GROUP ALL")
+        .query("SELECT VALUE count() FROM ONLY (SELECT 1 FROM page:[$group]..=[$group, ..] LIMIT 1) GROUP ALL")
         .bind(("group", group.to_string()))
         .await?
         .take(0)?;
@@ -43,25 +43,27 @@ pub fn exported_group(content: &str) -> Option<&str> {
 }
 
 async fn export_pages(db: &DbClient, group: &str, writer: &mut (dyn Write + Send)) -> Result<()> {
-    let mut offset = 0usize;
+    // Keyset cursor over the compound primary key (S-2): each batch resumes
+    // after the last id instead of re-scanning from the start (O(N²) offset).
+    let mut cursor = super::ids::page_id(group, "");
     let mut total = 0usize;
     loop {
         let pages: Vec<serde_json::Value> = db
             .query(
                 "SELECT url, title, content, depth, format, crawled_at, meta, \
                  etag, last_modified, content_hash, pipeline_version \
-                 FROM page WHERE `group` = $group ORDER BY id LIMIT $limit START $offset",
+                 FROM page:[$group]..=[$group, ..] WHERE id > $cursor ORDER BY id LIMIT $limit",
             )
             .bind(("group", group.to_string()))
+            .bind(("cursor", cursor))
             .bind(("limit", PAGE_SIZE as i64))
-            .bind(("offset", offset as i64))
             .await?
             .take(0)?;
         if pages.is_empty() {
             break;
         }
-        offset += pages.len();
         total += pages.len();
+        cursor = super::ids::page_id(group, pages.last().unwrap()["url"].as_str().unwrap_or(""));
 
         for page in &pages {
             let content = escape_string(page["content"].as_str().unwrap_or(""));
@@ -146,25 +148,32 @@ async fn export_links(db: &DbClient, group: &str, writer: &mut (dyn Write + Send
 }
 
 async fn export_chunks(db: &DbClient, group: &str, writer: &mut (dyn Write + Send)) -> Result<()> {
-    let mut offset = 0usize;
+    // Keyset cursor over chunk:[page_id, chunk_index] (S-2).
+    let mut cursor = super::ids::chunk_id(&super::ids::page_id(group, ""), 0);
     let mut total = 0usize;
     loop {
         let chunks: Vec<serde_json::Value> = db
             .query(
                 "SELECT page.url AS page_url, chunk_index, chunk_text, heading_path, \
                  embedding, model, dimensions, created_at \
-                 FROM chunk WHERE `group` = $group ORDER BY id LIMIT $limit START $offset",
+                 FROM chunk:[page:[$group, NONE], 0]..=[page:[$group, ..], $max] \
+                 WHERE id > $cursor ORDER BY id LIMIT $limit",
             )
             .bind(("group", group.to_string()))
+            .bind(("max", i64::MAX))
+            .bind(("cursor", cursor))
             .bind(("limit", PAGE_SIZE as i64))
-            .bind(("offset", offset as i64))
             .await?
             .take(0)?;
         if chunks.is_empty() {
             break;
         }
-        offset += chunks.len();
         total += chunks.len();
+        let last = chunks.last().unwrap();
+        cursor = super::ids::chunk_id(
+            &super::ids::page_id(group, last["page_url"].as_str().unwrap_or("")),
+            last["chunk_index"].as_i64().unwrap_or(0),
+        );
 
         for chunk in &chunks {
             let page_url = escape_string(chunk["page_url"].as_str().unwrap_or(""));

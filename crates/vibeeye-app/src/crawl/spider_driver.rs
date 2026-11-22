@@ -7,7 +7,7 @@
 
 use crate::Result;
 use crate::crawl::validator::PageValidator;
-use crate::crawl::{CrawlOptions, CrawlResult, emit_results, format_name};
+use crate::crawl::{CrawlOptions, CrawlResult, begin_jobs, emit_results, finish_jobs, format_name};
 use crate::tools::common::PageCapture;
 use spider::website::Website;
 use tracing::{debug, info, warn};
@@ -36,9 +36,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         );
     *website.configuration = cfg;
 
-    for output in &opts.outputs {
-        output.begin_job(&opts.url).await?;
-    }
+    begin_jobs(&opts.outputs, &opts.url).await?;
 
     let mut rx = website.subscribe(64);
 
@@ -89,91 +87,152 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             local_storage: None,
         };
 
-        // Auto-split: JS-suspect pages (scripts present, link-poor static
-        // DOM) are re-rendered through Servo. Render failure falls back to
-        // the static capture rather than losing the page.
-        let capture = if needs_render(&capture.html) {
-            if servo_session.is_none() {
-                match crate::browser::BrowserSession::queued().await {
-                    Ok(s) => servo_session = Some(s),
-                    Err(e) => warn!(error = %e, "servo unavailable for auto-split"),
+        // Layer 1 (6.7): ETag/Last-Modified match against a freshness-tracking
+        // sink → skip rendering and extraction entirely (BUG-7).
+        let mut layer1: Option<CrawlResult> = None;
+        for output in &opts.outputs {
+            if let Some(fresh) = output.freshness(&url).await {
+                let etag_hit = capture.etag.is_some() && fresh.etag == capture.etag;
+                let lm_hit =
+                    capture.last_modified.is_some() && fresh.last_modified == capture.last_modified;
+                // Pipeline change invalidates stored content even if the source
+                // is unchanged; only skip when the pipeline also matches.
+                let pipeline_ok = match output.pipeline_version() {
+                    Some(current) => fresh.pipeline_version.as_deref() == Some(current.as_str()),
+                    None => true,
+                };
+                if (etag_hit || lm_hit) && pipeline_ok {
+                    debug!(%url, etag_hit, lm_hit, "unchanged (freshness match), skipping render");
+                    let page_url = url::Url::parse(&url)
+                        .unwrap_or_else(|_| url::Url::parse("http://localhost").unwrap());
+                    let links: Vec<String> = crate::crawl::extract_links(&capture.html, &page_url)
+                        .iter()
+                        .map(|l| crate::crawl::normalize_url(l))
+                        .filter(|l| !opts.same_origin || crate::crawl::is_same_origin(l, &page_url))
+                        .collect();
+                    layer1 = Some(CrawlResult {
+                        url: url.clone(),
+                        depth: 0,
+                        content: String::new(),
+                        format: format_name(&opts.format),
+                        title: None,
+                        links_found: links.len(),
+                        error: None,
+                        http_status: Some(status),
+                        local_storage: None,
+                        meta: None,
+                        links,
+                        content_hash: fresh.content_hash,
+                        etag: capture.etag.clone(),
+                        last_modified: capture.last_modified.clone(),
+                        unchanged: true,
+                    });
+                    break;
                 }
             }
-            match &mut servo_session {
-                Some(session) => {
-                    match crate::tools::common::capture_page(
-                        session,
-                        &url,
-                        crate::tools::common::CaptureOptions {
-                            settle_ms: opts.settle_ms,
-                            capture_local_storage: true,
-                            load_timeout: Some(std::time::Duration::from_secs(opts.timeout_secs)),
-                        },
-                    )
-                    .await
-                    {
-                        Ok(rendered) => {
-                            rerendered += 1;
-                            debug!(%url, "auto-split: re-rendered via servo");
-                            rendered
-                        }
-                        Err(e) => {
-                            render_fallback_failed += 1;
-                            warn!(%url, error = %e, "auto-split render failed; keeping static capture");
-                            capture
-                        }
+        }
+        let result = if let Some(r) = layer1 {
+            successful += 1;
+            r
+        } else {
+            // Auto-split: JS-suspect pages (scripts present, link-poor static
+            // DOM) are re-rendered through Servo. Render failure falls back to
+            // the static capture rather than losing the page. Spider already
+            // fetched the body, so the probe metadata is reused (no second GET).
+            let capture = if crate::tools::common::needs_render(&capture.html) {
+                if servo_session.is_none() {
+                    match crate::browser::BrowserSession::queued().await {
+                        Ok(s) => servo_session = Some(s),
+                        Err(e) => warn!(error = %e, "servo unavailable for auto-split"),
                     }
                 }
-                None => capture,
-            }
-        } else {
-            capture
-        };
-
-        let capture = PageCapture {
-            title: crate::extraction::extract_title(&capture.html),
-            ..capture
-        };
-
-        let result = match validator.validate(&capture) {
-            Ok(()) => {
-                // Edge persistence: extract links from the (possibly
-                // re-rendered) HTML so `discovered` relations are recorded,
-                // same as the Servo path.
-                let page_url = url::Url::parse(&capture.url)
-                    .unwrap_or_else(|_| url::Url::parse("http://localhost").unwrap());
-                let links: Vec<String> = crate::crawl::extract_links(&capture.html, &page_url)
-                    .iter()
-                    .map(|l| crate::crawl::normalize_url(l))
-                    .filter(|l| !opts.same_origin || crate::crawl::is_same_origin(l, &page_url))
-                    .collect();
-                let mut r = crate::crawl::extract_and_build(&url, 0, capture, opts.format, None);
-                r.links = links;
-                if r.error.is_none() {
-                    successful += 1;
-                } else {
-                    errors += 1;
+                match &mut servo_session {
+                    Some(session) => {
+                        let probe = crate::tools::common::UrlMetadata {
+                            final_url: url.clone(),
+                            status,
+                            static_html: Some(capture.html.clone()),
+                            etag: capture.etag.clone(),
+                            last_modified: capture.last_modified.clone(),
+                        };
+                        match crate::tools::common::capture_page_with_metadata(
+                            session,
+                            &url,
+                            crate::tools::common::CaptureOptions {
+                                settle_ms: opts.settle_ms,
+                                capture_local_storage: true,
+                                load_timeout: Some(std::time::Duration::from_secs(
+                                    opts.timeout_secs,
+                                )),
+                            },
+                            Some(probe),
+                        )
+                        .await
+                        {
+                            Ok(rendered) => {
+                                rerendered += 1;
+                                debug!(%url, "auto-split: re-rendered via servo");
+                                rendered
+                            }
+                            Err(e) => {
+                                render_fallback_failed += 1;
+                                warn!(%url, error = %e, "auto-split render failed; keeping static capture");
+                                capture
+                            }
+                        }
+                    }
+                    None => capture,
                 }
-                r
-            }
-            Err(reason) => {
-                errors += 1;
-                CrawlResult {
-                    url,
-                    depth: 0,
-                    content: String::new(),
-                    format: format_name(&opts.format),
-                    title: capture.title,
-                    links_found: 0,
-                    error: Some(reason),
-                    http_status: capture.http_status,
-                    local_storage: None,
-                    meta: None,
-                    links: Vec::new(),
-                    content_hash: None,
-                    etag: None,
-                    last_modified: None,
-                    unchanged: false,
+            } else {
+                capture
+            };
+
+            let capture = PageCapture {
+                title: crate::extraction::extract_title(&capture.html),
+                ..capture
+            };
+
+            match validator.validate(&capture) {
+                Ok(()) => {
+                    // Edge persistence: extract links from the (possibly
+                    // re-rendered) HTML so `discovered` relations are recorded,
+                    // same as the Servo path.
+                    let page_url = url::Url::parse(&capture.url)
+                        .unwrap_or_else(|_| url::Url::parse("http://localhost").unwrap());
+                    let links: Vec<String> = crate::crawl::extract_links(&capture.html, &page_url)
+                        .iter()
+                        .map(|l| crate::crawl::normalize_url(l))
+                        .filter(|l| !opts.same_origin || crate::crawl::is_same_origin(l, &page_url))
+                        .collect();
+                    let mut r =
+                        crate::crawl::extract_and_build(&url, 0, capture, opts.format, None);
+                    r.links = links;
+                    if r.error.is_none() {
+                        successful += 1;
+                    } else {
+                        errors += 1;
+                    }
+                    r
+                }
+                Err(reason) => {
+                    errors += 1;
+                    CrawlResult {
+                        url,
+                        depth: 0,
+                        content: String::new(),
+                        format: format_name(&opts.format),
+                        title: capture.title,
+                        links_found: 0,
+                        error: Some(reason),
+                        http_status: capture.http_status,
+                        local_storage: None,
+                        meta: None,
+                        links: Vec::new(),
+                        content_hash: None,
+                        etag: None,
+                        last_modified: None,
+                        unchanged: false,
+                    }
                 }
             }
         };
@@ -194,21 +253,17 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         Err(e) => warn!(error = %e, "spider crawl task join failed"),
     }
 
-    let mut failed = false;
-    for output in &opts.outputs {
-        if let Err(e) = output
-            .finish_job(crate::output::JobStats {
-                total,
-                successful,
-                errors,
-                failed,
-            })
-            .await
-        {
-            tracing::error!(error = %e, "finish_job failed");
-            failed = true;
-        }
-    }
+    let failed = finish_jobs(
+        &opts.outputs,
+        crate::output::JobStats {
+            total,
+            successful,
+            errors,
+            failed: false,
+        },
+    )
+    .await
+    .is_some();
 
     info!(
         total,
@@ -220,18 +275,11 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
     Ok(())
 }
 
-/// True when a page looks JS-dependent: script-bearing but link-poor static
-/// DOM — the empty-root signature where rendering adds real content.
-fn needs_render(html: &str) -> bool {
-    html.to_lowercase().contains("<script") && html.matches("<a ").count() < 5
-}
-
 #[cfg(test)]
 mod tests {
-    use super::needs_render;
-
     #[test]
     fn test_needs_render() {
+        let needs_render = crate::tools::common::needs_render;
         // Empty SPA root: scripts, no links → render.
         assert!(needs_render(
             r#"<html><head><script src="/app.js"></script></head><body><div id="root"></div></body></html>"#

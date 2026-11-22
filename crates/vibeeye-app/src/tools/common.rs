@@ -39,6 +39,19 @@ pub(crate) struct UrlMetadata {
 /// pathological pages (web-scraping.dev/huge-page is ~50 MB).
 const MAX_PROBE_BODY: u64 = 64 * 1024 * 1024;
 
+/// Process-wide HTTP client: connection pooling and TLS session reuse across
+/// probes, robots.txt, and sitemap fetches (per-request timeouts apply).
+pub(crate) fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::limited(10))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .build()
+            .expect("reqwest client construction")
+    })
+}
+
 /// Lightweight HTTP GET that follows redirects and reports the final URL,
 /// real HTTP status, and static HTML body. Compensates for Servo headless
 /// mode not updating `window.location.href` after server-side redirects, and
@@ -46,12 +59,12 @@ const MAX_PROBE_BODY: u64 = 64 * 1024 * 1024;
 /// 200). The retained body enables the static fallback when Servo renders an
 /// empty root (6.1).
 pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(10))
+    let response = http_client()
+        .get(url)
         .timeout(Duration::from_secs(5))
-        .build()
+        .send()
+        .await
         .ok()?;
-    let response = client.get(url).send().await.ok()?;
     let status = response.status().as_u16();
     let etag = response
         .headers()
@@ -130,7 +143,9 @@ pub struct CaptureOptions {
 }
 
 /// The one capture implementation: HTTP probe (final URL + real status) →
-/// Servo navigate → SPA settle → title/localStorage capture.
+/// Servo navigate → SPA settle → title/localStorage capture. Callers that
+/// already probed (crawl freshness check) pass the metadata through
+/// `capture_page_with_metadata` instead of paying a second GET.
 #[cfg(feature = "servo")]
 pub async fn capture_page(
     session: &mut BrowserSession,
@@ -143,6 +158,17 @@ pub async fn capture_page(
     } else {
         resolve_url_metadata(url).await
     };
+    capture_page_with_metadata(session, url, opts, metadata).await
+}
+
+/// Capture with pre-fetched probe metadata (single-probe crawl path).
+#[cfg(feature = "servo")]
+pub(crate) async fn capture_page_with_metadata(
+    session: &mut BrowserSession,
+    url: &str,
+    opts: CaptureOptions,
+    metadata: Option<UrlMetadata>,
+) -> Result<PageCapture> {
     let etag = metadata.as_ref().and_then(|m| m.etag.clone());
     let last_modified = metadata.as_ref().and_then(|m| m.last_modified.clone());
     let resolved_url = metadata
@@ -166,6 +192,7 @@ pub async fn capture_page(
 
     let static_html = metadata.and_then(|m| m.static_html);
 
+    let mut used_stall_fallback = false;
     let mut html = match session.get_html().await {
         Ok(h) => h,
         Err(e) => {
@@ -175,6 +202,7 @@ pub async fn capture_page(
             match static_html.clone() {
                 Some(s) => {
                     tracing::info!(%url, error = %e, "rendered extraction stalled; using static HTML fallback");
+                    used_stall_fallback = true;
                     s
                 }
                 None => return Err(Error::Browser(e.to_string())),
@@ -182,9 +210,18 @@ pub async fn capture_page(
         }
     };
 
-    let has_static = static_html.is_some();
-    if !has_static && html.to_lowercase().contains("<script") {
-        html = settle_and_recapture(session, opts.settle_ms).await?;
+    // BUG-1: settle only pages that look like unhydrated SPA shells. A
+    // link-rich static/SSR body whose rendered DOM already has anchors skips
+    // the settle sleep entirely (0 ms overhead). The stall fallback already
+    // uses the static body, so settling it would be pointless.
+    let spa_shell = static_html.as_deref().is_none_or(needs_render)
+        || rendered_looks_empty(&html, static_html.as_deref().unwrap_or(""));
+    if !used_stall_fallback
+        && opts.settle_ms > 0
+        && spa_shell
+        && let Ok(settled) = session.settle_and_get_html(opts.settle_ms).await
+    {
+        html = settled;
     }
 
     // Static fallback (6.1): Servo sometimes renders an empty root for SPAs
@@ -233,6 +270,13 @@ pub async fn capture_page(
     })
 }
 
+/// True when a page looks JS-dependent: script-bearing but link-poor static
+/// DOM — the empty-root signature where rendering adds real content.
+#[cfg(feature = "servo")]
+pub(crate) fn needs_render(html: &str) -> bool {
+    html.to_lowercase().contains("<script") && html.matches("<a ").count() < 5
+}
+
 /// True when the rendered DOM looks empty (no anchors) while the static
 /// HTML is link-rich — the signature of a SPA root Servo failed to render.
 #[cfg(feature = "servo")]
@@ -257,37 +301,4 @@ mod tests {
             &static_html
         ));
     }
-}
-
-/// Scroll-settle loop for SPA content: scroll until the document height
-/// stabilizes, then recapture the rendered HTML.
-#[cfg(feature = "servo")]
-async fn settle_and_recapture(session: &mut BrowserSession, settle_ms: u64) -> Result<String> {
-    let max_iterations = 3;
-    let sleep_per_iteration = Duration::from_millis(settle_ms.max(1) / max_iterations);
-
-    for _ in 0..max_iterations {
-        let before = session
-            .eval_js("document.body ? document.body.scrollHeight : 0")
-            .await
-            .unwrap_or_else(|_| "0".to_string());
-        session
-            .eval_js("window.scrollTo(0, document.body.scrollHeight)")
-            .await
-            .ok();
-        tokio::time::sleep(sleep_per_iteration).await;
-        let after = session
-            .eval_js("document.body ? document.body.scrollHeight : 0")
-            .await
-            .unwrap_or_else(|_| "0".to_string());
-
-        if before == after {
-            break;
-        }
-    }
-
-    session
-        .get_html()
-        .await
-        .map_err(|e| Error::Browser(e.to_string()))
 }

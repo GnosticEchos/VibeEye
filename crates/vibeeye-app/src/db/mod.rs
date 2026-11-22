@@ -4,19 +4,28 @@
 //! with a `group` field for logical crawl isolation.
 
 pub mod client;
+mod commands;
 pub mod export;
 pub mod ids;
 pub mod import;
 pub mod migrations;
 pub mod models;
-pub mod ops;
 pub mod output;
+mod queries;
 pub mod schema;
+mod search;
+#[cfg(feature = "embeddings")]
+mod search_text;
 pub mod util;
+
+#[cfg(test)]
+mod ops_tests;
 
 pub use client::DbClient;
 pub use models::{LinkRecord, PageRecord, QueryResult};
 pub use output::SurrealOutput;
+#[cfg(feature = "embeddings")]
+pub use search_text::HybridMode;
 
 #[cfg(test)]
 pub(crate) fn unique_test_db() -> String {
