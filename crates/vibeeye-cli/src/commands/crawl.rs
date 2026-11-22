@@ -1,159 +1,19 @@
-//! CLI command handlers
+//! Crawl and batch commands plus the shared option/output builders.
 
 use anyhow::Result;
-use serde::Serialize;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use vibeeye_app::TypedTool;
 use vibeeye_app::config::CrawlConfig;
 use vibeeye_app::crawl::{self, CrawlOptions};
-use vibeeye_app::tools::{ExtractInput, ExtractTool, SnapshotInput, SnapshotTool};
 use vibeeye_core::ContentFormat;
 
-use crate::cli::Commands;
+use super::clean_exit;
 #[cfg(feature = "surrealdb")]
-use crate::cli::{DbCommands, OutputFormat};
-#[cfg(feature = "surrealdb")]
-use crate::format::format_value;
-
-/// Exit the process cleanly, bypassing Servo's SpiderMonkey teardown segfault.
-/// Servo embeds SpiderMonkey, whose global mutex destructor segfaults during
-/// normal process teardown. `std::process::exit` runs atexit handlers, so we
-/// use `libc::_exit` which bypasses them entirely.
-fn clean_exit() -> ! {
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
-    unsafe { libc::_exit(0) }
-}
-
-/// Return the SurrealDB connection URL.
-#[cfg(feature = "surrealdb")]
-fn db_url() -> String {
-    vibeeye_app::config::resolve_db_url()
-}
-
-/// Run the selected command
-pub async fn run(command: Commands) -> Result<()> {
-    match command {
-        Commands::Snapshot { url } => snapshot(url).await,
-        Commands::Extract { url, format } => extract(url, format).await,
-        other => handle_complex_command(other).await,
-    }
-}
-
-async fn handle_complex_command(command: Commands) -> Result<()> {
-    match command {
-        Commands::Crawl {
-            url,
-            config,
-            max_depth,
-            max_pages,
-            max_discovered_urls,
-            format,
-            output,
-            urls_file,
-            output_urls,
-            respect_robots,
-            requests_per_second,
-            same_origin,
-            timeout,
-            sitemap,
-            #[cfg(feature = "surrealdb")]
-            surrealdb,
-            #[cfg(feature = "embeddings")]
-            embed,
-            devtools,
-            engine,
-        } => {
-            crawl_command(
-                url,
-                config,
-                max_depth,
-                max_pages,
-                max_discovered_urls,
-                format,
-                output,
-                urls_file,
-                output_urls,
-                respect_robots,
-                requests_per_second,
-                same_origin,
-                timeout,
-                sitemap,
-                #[cfg(feature = "surrealdb")]
-                surrealdb,
-                #[cfg(feature = "embeddings")]
-                embed,
-                devtools,
-                engine,
-            )
-            .await
-        }
-        Commands::Batch {
-            urls_file,
-            format,
-            output,
-            timeout,
-            settle_ms,
-            #[cfg(feature = "surrealdb")]
-            surrealdb,
-            #[cfg(feature = "surrealdb")]
-            group,
-            #[cfg(feature = "embeddings")]
-            embed,
-        } => {
-            batch_command(
-                urls_file,
-                format,
-                output,
-                timeout,
-                settle_ms,
-                #[cfg(feature = "surrealdb")]
-                surrealdb,
-                #[cfg(feature = "surrealdb")]
-                group,
-                #[cfg(feature = "embeddings")]
-                embed,
-            )
-            .await
-        }
-        #[cfg(feature = "surrealdb")]
-        Commands::Db { command } => db_command(command).await,
-        #[cfg(feature = "embeddings")]
-        Commands::Import { source, group } => import_command(source, group).await,
-        #[cfg(feature = "embeddings")]
-        Commands::Export { target, group } => export_command(target, group).await,
-        _ => unreachable!("simple commands should be handled in run()"),
-    }
-}
-
-async fn snapshot(url: String) -> Result<()> {
-    tracing::debug!(%url, "snapshot command");
-    let tool = SnapshotTool;
-    let input = SnapshotInput { url };
-    let output = TypedTool::execute(&tool, input).await?;
-    tracing::debug!(title = ?output.title, html_len = output.html.len(), "snapshot complete");
-    print_json(&output)
-}
-
-async fn extract(url: String, format: String) -> Result<()> {
-    tracing::debug!(%url, %format, "extract command");
-    let tool = ExtractTool;
-    let input = ExtractInput { url, format };
-    let output = TypedTool::execute(&tool, input).await?;
-    tracing::debug!(content_len = output.content.len(), "extract complete");
-    print_json(&output)
-}
-
-fn print_json<T: Serialize>(value: &T) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(value)?);
-    clean_exit()
-}
+use super::db_url;
 
 #[allow(clippy::too_many_arguments)]
-async fn crawl_command(
+pub(super) async fn crawl_command(
     url: String,
     config_path: Option<PathBuf>,
     max_depth: Option<u32>,
@@ -291,7 +151,7 @@ async fn print_crawl_summary(output: &vibeeye_app::db::SurrealOutput) {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn batch_command(
+pub(super) async fn batch_command(
     urls_file: PathBuf,
     format: Option<String>,
     output: Option<PathBuf>,
@@ -320,6 +180,7 @@ async fn batch_command(
         let group_name =
             group.ok_or_else(|| anyhow::anyhow!("--group is required when using --surrealdb"))?;
         let client = vibeeye_app::db::DbClient::connect_default().await?;
+        #[cfg_attr(not(feature = "embeddings"), allow(unused_mut))]
         let mut surreal = vibeeye_app::db::SurrealOutput::new(client, &urls[0], Some(&group_name));
         #[cfg(feature = "embeddings")]
         if embed {
@@ -465,6 +326,7 @@ fn build_outputs(
     let mut outputs: Vec<Arc<dyn CrawlOutput>> = Vec::new();
 
     #[cfg(feature = "surrealdb")]
+    #[cfg_attr(not(feature = "embeddings"), allow(unused_mut))]
     if let Some(mut surreal) = surreal_output {
         #[cfg(feature = "embeddings")]
         if embed {
@@ -510,163 +372,6 @@ async fn setup_surreal_output(
         url,
         profile.group.as_deref(),
     )))
-}
-
-#[cfg(feature = "embeddings")]
-async fn import_command(source: PathBuf, group: String) -> Result<()> {
-    use vibeeye_app::db::DbClient;
-
-    let client = DbClient::connect_default().await?;
-
-    let source = if source.extension().and_then(|e| e.to_str()) == Some("surql") {
-        vibeeye_app::db::import::ImportSource::SurqlFile(&source)
-    } else if source.join("manifest.json").exists() {
-        vibeeye_app::db::import::ImportSource::OutputDirectory(&source)
-    } else {
-        vibeeye_app::db::import::ImportSource::TextDirectory(&source)
-    };
-
-    vibeeye_app::db::import::import(&client, &group, source).await?;
-    println!("Imported into group: {}", group);
-    Ok(())
-}
-
-#[cfg(feature = "embeddings")]
-async fn export_command(target: PathBuf, group: Option<String>) -> Result<()> {
-    use vibeeye_app::db::DbClient;
-
-    let client = DbClient::connect_default().await?;
-
-    let mut file = std::fs::File::create(&target)?;
-
-    if let Some(group) = group {
-        vibeeye_app::db::export::export_group(&client, &group, &mut file).await?;
-    } else {
-        let groups = client.list_groups().await?;
-        for group in groups {
-            vibeeye_app::db::export::export_group(&client, &group, &mut file).await?;
-        }
-    }
-    println!("Exported to: {}", target.display());
-    Ok(())
-}
-
-#[cfg(feature = "surrealdb")]
-async fn db_command(command: DbCommands) -> Result<()> {
-    use vibeeye_app::db::DbClient;
-
-    // connect_default bootstraps so `db` subcommands work against a
-    // fresh/reset database (migrations create any missing tables).
-    let client = DbClient::connect_default().await?;
-
-    match command {
-        DbCommands::List => db_list(&client).await,
-        DbCommands::Status { group } => db_status(&client, &group).await,
-        DbCommands::Query {
-            query,
-            group,
-            limit,
-            format,
-        } => db_query(&client, query, group, limit, format).await,
-        #[cfg(feature = "embeddings")]
-        DbCommands::Vector {
-            query,
-            group,
-            limit,
-            format,
-        } => db_vector(&client, query, group, limit, format).await,
-        #[cfg(feature = "embeddings")]
-        DbCommands::Hybrid {
-            query,
-            group,
-            limit,
-            bm25_limit,
-            mode,
-            format,
-        } => db_hybrid(&client, query, group, limit, bm25_limit, mode, format).await,
-        DbCommands::Reset { group } => db_reset(&client, &group).await,
-        DbCommands::ResetAll => db_reset_all(&client).await,
-    }
-}
-
-#[cfg(feature = "surrealdb")]
-async fn db_list(client: &vibeeye_app::db::DbClient) -> Result<()> {
-    let groups = client.list_groups().await?;
-    println!(
-        "{}",
-        format_value(&serde_json::to_value(&groups)?, OutputFormat::Json)
-    );
-    Ok(())
-}
-
-#[cfg(feature = "surrealdb")]
-async fn db_status(client: &vibeeye_app::db::DbClient, group: &str) -> Result<()> {
-    let stats = client.group_stats(group).await?;
-    println!(
-        "{}",
-        format_value(&serde_json::to_value(&stats)?, OutputFormat::Json)
-    );
-    Ok(())
-}
-
-#[cfg(feature = "surrealdb")]
-async fn db_query(
-    client: &vibeeye_app::db::DbClient,
-    query: String,
-    group: Option<String>,
-    limit: usize,
-    format: OutputFormat,
-) -> Result<()> {
-    let results = client.bm25_search(group.as_deref(), &query, limit).await?;
-    println!("{}", format_value(&serde_json::to_value(&results)?, format));
-    Ok(())
-}
-
-#[cfg(all(feature = "surrealdb", feature = "embeddings"))]
-async fn db_vector(
-    client: &vibeeye_app::db::DbClient,
-    query: String,
-    group: Option<String>,
-    limit: usize,
-    format: OutputFormat,
-) -> Result<()> {
-    let results = client
-        .vector_search_text(group.as_deref(), &query, limit)
-        .await?;
-    println!("{}", format_value(&serde_json::to_value(&results)?, format));
-    Ok(())
-}
-
-#[cfg(all(feature = "surrealdb", feature = "embeddings"))]
-async fn db_hybrid(
-    client: &vibeeye_app::db::DbClient,
-    query: String,
-    group: Option<String>,
-    limit: usize,
-    bm25_limit: usize,
-    mode: String,
-    format: OutputFormat,
-) -> Result<()> {
-    let mode: vibeeye_app::db::HybridMode = mode.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-    let results = client
-        .hybrid_search_text(group.as_deref(), &query, mode, bm25_limit, limit)
-        .await?;
-    println!("{}", format_value(&serde_json::to_value(&results)?, format));
-    Ok(())
-}
-
-#[cfg(feature = "surrealdb")]
-async fn db_reset(client: &vibeeye_app::db::DbClient, group: &str) -> Result<()> {
-    client.reset_group(group).await?;
-    println!("Reset group: {}", group);
-    Ok(())
-}
-
-#[cfg(feature = "surrealdb")]
-async fn db_reset_all(client: &vibeeye_app::db::DbClient) -> Result<()> {
-    client.reset_all().await?;
-    println!("Reset all groups");
-    Ok(())
 }
 
 #[cfg(test)]
@@ -720,58 +425,5 @@ mod tests {
         };
         let outputs = call_build_outputs(ContentFormat::Text, None, &profile);
         assert_eq!(outputs.len(), 1);
-    }
-
-    // ── DB command tests ────────────────────────────────────────────────
-
-    #[cfg(feature = "surrealdb")]
-    mod db_tests {
-        use super::*;
-        use vibeeye_app::db::DbClient;
-
-        async fn setup_db() -> Result<DbClient> {
-            let db = DbClient::connect_mem().await?;
-            db.use_ns_db("vibeeye", "crawl").await?;
-            db.bootstrap().await?;
-            Ok(db)
-        }
-
-        #[tokio::test]
-        async fn test_db_list_empty() -> Result<()> {
-            let client = setup_db().await?;
-            db_list(&client).await?;
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_db_status_empty() -> Result<()> {
-            let client = setup_db().await?;
-            db_status(&client, "test-group").await?;
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_db_reset_nonexistent() -> Result<()> {
-            let client = setup_db().await?;
-            db_reset(&client, "nonexistent").await?;
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_db_reset_all_empty() -> Result<()> {
-            let client = setup_db().await?;
-            db_reset_all(&client).await?;
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_export_command_single_group() -> Result<()> {
-            let client = setup_db().await?;
-            let mut buf = Vec::new();
-            // Empty/unknown groups are an error, not a silent empty file.
-            let err = vibeeye_app::db::export::export_group(&client, "test", &mut buf).await;
-            assert!(err.is_err(), "exporting a group with no pages must fail");
-            Ok(())
-        }
     }
 }
