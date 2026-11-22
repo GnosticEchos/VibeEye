@@ -56,7 +56,7 @@ use capture::*;
 use frontier::*;
 
 // Re-exported for sibling modules (batch) and the spider driver.
-pub(crate) use capture::{extract_and_build, format_name};
+pub(crate) use capture::{etag_weak_eq, extract_and_build, format_name};
 
 /// Run a BFS crawl starting from `opts.url`.
 ///
@@ -240,7 +240,7 @@ async fn crawl_one_page(
         // freshness lookup must use meta.final_url, not the requested URL.
         for output in &opts.outputs {
             if let Some(fresh) = output.freshness(&meta.final_url).await {
-                let etag_hit = meta.etag.is_some() && fresh.etag.as_deref() == meta.etag.as_deref();
+                let etag_hit = etag_weak_eq(fresh.etag.as_deref(), meta.etag.as_deref());
                 let lm_hit = meta.last_modified.is_some()
                     && fresh.last_modified.as_deref() == meta.last_modified.as_deref();
                 // A pipeline change invalidates stored content even when the

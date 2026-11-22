@@ -105,6 +105,17 @@ pub(crate) fn format_name(fmt: &ContentFormat) -> String {
     fmt.as_str().to_string()
 }
 
+/// RFC 7232 §2.3.2 weak ETag comparison: `W/"x"` and `"x"` validate the same
+/// representation. The probe and the browser may negotiate different content
+/// encodings (identity vs brotli/gzip), so the weak/strong prefix must not
+/// defeat freshness matching. None on either side never matches.
+pub(crate) fn etag_weak_eq(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.trim_start_matches("W/") == b.trim_start_matches("W/"),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 pub(super) fn file_extension(fmt: &ContentFormat) -> &'static str {
     fmt.extension()

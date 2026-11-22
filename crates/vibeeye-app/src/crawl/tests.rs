@@ -11,6 +11,21 @@ fn test_format_name() {
 }
 
 #[test]
+fn test_etag_weak_eq() {
+    // Weak vs strong with the same opaque value must match (RFC 7232).
+    assert!(etag_weak_eq(Some("W/\"abc\""), Some("\"abc\"")));
+    assert!(etag_weak_eq(Some("\"abc\""), Some("W/\"abc\"")));
+    assert!(etag_weak_eq(Some("W/\"abc\""), Some("W/\"abc\"")));
+    assert!(etag_weak_eq(Some("\"abc\""), Some("\"abc\"")));
+    // Different values never match.
+    assert!(!etag_weak_eq(Some("W/\"abc\""), Some("\"xyz\"")));
+    // Missing on either side never matches.
+    assert!(!etag_weak_eq(None, Some("\"abc\"")));
+    assert!(!etag_weak_eq(Some("\"abc\""), None));
+    assert!(!etag_weak_eq(None, None));
+}
+
+#[test]
 fn test_file_extension() {
     assert_eq!(file_extension(&ContentFormat::Markdown), "md");
     assert_eq!(file_extension(&ContentFormat::Html), "html");

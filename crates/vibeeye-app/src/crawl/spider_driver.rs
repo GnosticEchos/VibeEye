@@ -92,7 +92,8 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         let mut layer1: Option<CrawlResult> = None;
         for output in &opts.outputs {
             if let Some(fresh) = output.freshness(&url).await {
-                let etag_hit = capture.etag.is_some() && fresh.etag == capture.etag;
+                let etag_hit =
+                    crate::crawl::etag_weak_eq(fresh.etag.as_deref(), capture.etag.as_deref());
                 let lm_hit =
                     capture.last_modified.is_some() && fresh.last_modified == capture.last_modified;
                 // Pipeline change invalidates stored content even if the source
