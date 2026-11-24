@@ -52,6 +52,8 @@ surrealdb = ["vibeeye-app/surrealdb"]
 embeddings = ["surrealdb", "vibeeye-app/embeddings", "dep:dotenvy"]
 # Phase 6.4 prototype: Spider HTTP-first crawl engine (--engine spider).
 spider-crawl = ["vibeeye-app/spider-crawl"]
+# In-process CPU embedding inference (provider = "fastembed" in config).
+fastembed-embed = ["embeddings", "vibeeye-app/fastembed-embed"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

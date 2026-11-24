@@ -1,6 +1,71 @@
-//! External embedding provider client.
+//! Embedding providers.
 //!
-//! Supports OpenAI-compatible HTTP endpoints (Ollama, OpenAI, vLLM, etc.).
+//! Two backends behind one facade:
+//! - HTTP (default): OpenAI-compatible endpoints (Ollama, OpenAI, vLLM, LM
+//!   Studio). Selected by `provider = "openai-compatible"` (or any value other
+//!   than the local aliases).
+//! - Local (opt-in, `fastembed-embed` feature): in-process CPU inference of
+//!   BERT-family models via fastembed's Candle backend. Selected by
+//!   `provider = "fastembed"` (or `"local"` / `"candle"`). Removes the
+//!   external-server round-trip and queueing.
+//!
+//! Call sites use [`EmbeddingProvider::new`] / `embed_batch` / `embed_single`
+//! and are agnostic to the backend.
 
-pub mod provider;
-pub use provider::EmbeddingProvider;
+mod provider;
+pub use provider::HttpProvider;
+
+#[cfg(feature = "fastembed-embed")]
+mod local;
+#[cfg(feature = "fastembed-embed")]
+pub use local::LocalProvider;
+
+use anyhow::Result;
+
+/// Backend-agnostic embedding provider.
+#[derive(Clone)]
+pub enum EmbeddingProvider {
+    Http(HttpProvider),
+    #[cfg(feature = "fastembed-embed")]
+    Local(LocalProvider),
+}
+
+impl EmbeddingProvider {
+    /// Construct the provider selected by `config.provider`.
+    pub fn new(config: &crate::config::embeddings::EmbeddingConfig) -> Result<Self> {
+        let is_local = matches!(
+            config.provider.to_ascii_lowercase().as_str(),
+            "fastembed" | "local" | "candle"
+        );
+        #[cfg(feature = "fastembed-embed")]
+        if is_local {
+            return Ok(Self::Local(LocalProvider::new(config)?));
+        }
+        #[cfg(not(feature = "fastembed-embed"))]
+        if is_local {
+            anyhow::bail!(
+                "provider '{}' requires the 'fastembed-embed' feature (rebuild with --features fastembed-embed)",
+                config.provider
+            );
+        }
+        Ok(Self::Http(HttpProvider::new(config)?))
+    }
+
+    /// Embed a batch of texts.
+    pub async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        match self {
+            Self::Http(p) => p.embed_batch(texts).await,
+            #[cfg(feature = "fastembed-embed")]
+            Self::Local(p) => p.embed_batch(texts).await,
+        }
+    }
+
+    /// Embed a single text.
+    pub async fn embed_single(&self, text: &str) -> Result<Vec<f32>> {
+        match self {
+            Self::Http(p) => p.embed_single(text).await,
+            #[cfg(feature = "fastembed-embed")]
+            Self::Local(p) => p.embed_single(text).await,
+        }
+    }
+}

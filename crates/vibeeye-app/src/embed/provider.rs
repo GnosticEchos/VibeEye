@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// HTTP client for an OpenAI-compatible embedding endpoint.
 /// Supports round-robin load balancing across multiple endpoints.
 #[derive(Debug)]
-pub struct EmbeddingProvider {
+pub struct HttpProvider {
     client: reqwest::Client,
     endpoints: Vec<String>,
     model: String,
@@ -17,7 +17,7 @@ pub struct EmbeddingProvider {
     retry_delay: fn(usize) -> std::time::Duration,
 }
 
-impl Clone for EmbeddingProvider {
+impl Clone for HttpProvider {
     fn clone(&self) -> Self {
         Self {
             client: self.client.clone(),
@@ -50,7 +50,7 @@ fn default_retry_delay(attempt: usize) -> std::time::Duration {
     std::time::Duration::from_secs(5 * (1 << (attempt - 1)))
 }
 
-impl EmbeddingProvider {
+impl HttpProvider {
     pub fn new(config: &crate::config::embeddings::EmbeddingConfig) -> Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300))
@@ -152,8 +152,8 @@ mod tests {
     use tokio::net::{TcpListener, TcpStream};
     use tokio::task::JoinHandle;
 
-    fn test_provider(endpoints: Vec<String>, api_key: Option<&str>) -> EmbeddingProvider {
-        EmbeddingProvider {
+    fn test_provider(endpoints: Vec<String>, api_key: Option<&str>) -> HttpProvider {
+        HttpProvider {
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             endpoints,
             model: "test-model".to_string(),

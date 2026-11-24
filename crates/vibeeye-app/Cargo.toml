@@ -64,6 +64,10 @@ comfy-table = { workspace = true, optional = true }
 dotenvy = { workspace = true, optional = true }
 spider = { workspace = true, optional = true }
 
+# Optional: in-process embedding inference via fastembed (Step 3)
+fastembed = { workspace = true, optional = true }
+candle-core = { workspace = true, optional = true }
+
 [features]
 default = []
 servo = ["dep:servo", "dep:content-security-policy"]
@@ -72,6 +76,9 @@ embeddings = ["surrealdb", "dep:indicatif", "dep:comfy-table", "dep:dotenvy"]
 # Phase 6.4 prototype: Spider HTTP-first crawl driver (no Chrome).
 # Auto-split re-renders JS-suspect pages through Servo, hence the servo dep.
 spider-crawl = ["dep:spider", "servo"]
+# In-process CPU embedding inference (fastembed bert-text, Candle-backed).
+# Opt-in; the HTTP endpoint provider remains the default.
+fastembed-embed = ["embeddings", "dep:fastembed", "dep:candle-core"]
 
 [dev-dependencies]
 mockall = { workspace = true }

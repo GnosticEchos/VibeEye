@@ -28,6 +28,8 @@ history.txt
 VibeEye.code-workspace
 # Servo IndexedDB/CacheStorage when config_dir falls back to CWD (legacy runs)
 bottles/
+# fastembed model cache (in-process embedding backend)
+.fastembed_cache/
 output_testing/*
 target/*
 /surreal_server/
