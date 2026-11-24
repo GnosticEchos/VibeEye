@@ -5,6 +5,8 @@
 
 pub mod client;
 mod commands;
+#[cfg(feature = "embeddings")]
+mod expansion;
 pub mod export;
 pub mod ids;
 pub mod import;
@@ -18,6 +20,8 @@ mod search;
 mod search_text;
 pub mod util;
 
+#[cfg(test)]
+mod expansion_tests;
 #[cfg(test)]
 mod ops_tests;
 

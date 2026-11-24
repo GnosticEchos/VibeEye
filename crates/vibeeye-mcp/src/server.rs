@@ -85,7 +85,8 @@ impl VibeEyeMcp {
 #[tool_router(router = db_router)]
 impl VibeEyeMcp {
     /// Full-text search (BM25) over crawled pages in SurrealDB. Returns
-    /// matching pages with relevance scores. Optional group filter.
+    /// matching pages with relevance scores and crawled_at provenance.
+    /// Optional group filter.
     #[tool(name = "db_query")]
     async fn db_query(
         &self,
@@ -212,7 +213,9 @@ impl VibeEyeMcp {
 #[tool_router(router = embed_router)]
 impl VibeEyeMcp {
     /// Vector similarity search over chunk embeddings. Converts the query to
-    /// an embedding and finds semantically similar chunks. Optional group filter.
+    /// an embedding and finds semantically similar chunks. Optional group
+    /// filter. Results carry provenance: page_url (cite it) and crawled_at
+    /// (when the source was last verified).
     #[tool(name = "db_vector")]
     async fn db_vector(
         &self,
@@ -229,6 +232,9 @@ impl VibeEyeMcp {
     /// Hybrid search combining keyword and semantic matching. mode=rrf
     /// (default): independent retrieval paths fused by reciprocal rank.
     /// mode=cascade: BM25 pre-filter then vector rerank. Optional group filter.
+    /// Read expanded_text (the hit's complete heading section) rather than
+    /// chunk_text alone — it avoids reasoning from partial statements.
+    /// Results carry provenance: cite page_url and note crawled_at freshness.
     #[tool(name = "db_hybrid")]
     async fn db_hybrid(
         &self,

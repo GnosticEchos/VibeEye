@@ -8,6 +8,26 @@ use crate::db::DbClient;
 #[cfg(feature = "embeddings")]
 use crate::db::queries::PageHit;
 
+/// Parse a SurrealDB datetime JSON value (RFC3339 string) into UTC.
+#[cfg(feature = "embeddings")]
+pub(super) fn parse_crawled_at(v: &serde_json::Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    v.as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.with_timezone(&chrono::Utc))
+}
+
+/// Reconstruct the native compound page ID from a row's group + URL.
+///
+/// NEVER `RecordId::parse_simple` on a serialized compound ID: it treats
+/// `['group','url']` as a backtick STRING key — a different record than the
+/// native array key, silently matching nothing.
+#[cfg(feature = "embeddings")]
+fn page_id_from_row(v: &serde_json::Value) -> Option<surrealdb::types::RecordId> {
+    let group = v["page_group"].as_str()?;
+    let url = v["page_url"].as_str()?;
+    Some(crate::db::ids::page_id(group, url))
+}
+
 #[cfg(feature = "embeddings")]
 impl DbClient {
     /// Vector similarity search over chunks using HNSW index.
@@ -151,12 +171,9 @@ impl DbClient {
         let mut results = Vec::new();
         let mut expand_keys: Vec<(String, i32, surrealdb::types::RecordId)> = Vec::new();
         for (url, _rrf) in ranked {
-            let (url, title, chunk_text, heading_path, chunk_index, vdist, page_id) =
+            let (url, title, chunk_text, heading_path, chunk_index, vdist, page_id, crawled_at) =
                 if let Some((dist, v)) = best_per_page.get(&url) {
-                    let Some(pid) = v["page_id"]
-                        .as_str()
-                        .and_then(|s| surrealdb::types::RecordId::parse_simple(s).ok())
-                    else {
+                    let Some(pid) = page_id_from_row(v) else {
                         continue;
                     };
                     (
@@ -167,10 +184,11 @@ impl DbClient {
                         v["chunk_index"].as_i64().unwrap_or(0) as i32,
                         Some(*dist),
                         pid,
+                        parse_crawled_at(&v["crawled_at"]),
                     )
                 } else if let Some(hit) = bm25_by_url.get(&url) {
                     // BM25-only page: hydrate its first chunk by direct key.
-                    let (first, headings) =
+                    let (first, headings, crawled) =
                         self.first_chunk_text(&hit.id).await.unwrap_or_default();
                     (
                         hit.url.clone(),
@@ -180,6 +198,7 @@ impl DbClient {
                         0,
                         None,
                         hit.id.clone(),
+                        crawled,
                     )
                 } else {
                     continue;
@@ -194,30 +213,37 @@ impl DbClient {
                 bm25_score: bm25_scores.get(&url).copied(),
                 vector_distance: vdist,
                 expanded_text: String::new(),
+                crawled_at,
             });
         }
         tracing::debug!(fused = results.len(), "rrf fusion done");
         self.apply_expansions(results, &expand_keys).await
     }
 
-    /// First chunk (text + heading path) of a page — direct key fetch of
-    /// chunk:[page_id, 0].
+    /// First chunk (text + heading path) of a page and the page's crawl
+    /// freshness — direct key fetches of chunk:[page_id, 0] and the page.
     async fn first_chunk_text(
         &self,
         page_id: &surrealdb::types::RecordId,
-    ) -> Result<(String, Vec<String>)> {
+    ) -> Result<(String, Vec<String>, Option<chrono::DateTime<chrono::Utc>>)> {
         let cid = super::ids::chunk_id(page_id, 0);
         let mut resp = self
-            .query("SELECT chunk_text, heading_path FROM $id")
+            .query("SELECT chunk_text, heading_path FROM $id; SELECT crawled_at FROM ONLY $pid;")
             .bind(("id", cid))
+            .bind(("pid", page_id.clone()))
             .await?;
         let raw: Vec<serde_json::Value> = resp.take(0)?;
+        let page: Option<serde_json::Value> = resp.take(1)?;
+        let crawled = page
+            .as_ref()
+            .and_then(|p| parse_crawled_at(&p["crawled_at"]));
         let Some(v) = raw.first() else {
-            return Ok((String::new(), Vec::new()));
+            return Ok((String::new(), Vec::new(), crawled));
         };
         Ok((
             v["chunk_text"].as_str().unwrap_or_default().to_string(),
             serde_json::from_value(v["heading_path"].clone()).unwrap_or_default(),
+            crawled,
         ))
     }
 
@@ -246,10 +272,7 @@ impl DbClient {
             };
             hr.bm25_score = bm25_scores.get(&hr.page_url).copied();
             hr.vector_distance = Some(hr.vector_distance.unwrap_or(0.0));
-            if let Some(pid) = v["page_id"]
-                .as_str()
-                .and_then(|s| surrealdb::types::RecordId::parse_simple(s).ok())
-            {
+            if let Some(pid) = page_id_from_row(v) {
                 keys.push((hr.page_url.clone(), hr.chunk_index, pid));
             }
             results.push(hr);
@@ -275,63 +298,6 @@ impl DbClient {
         Ok(results)
     }
 
-    /// Fetch adjacent chunks (±1) for each top result to build context
-    /// windows. Batched: one direct-key query (`FROM $ids`) for all unique
-    /// pages, assembled in Rust (no N+1 per result, no table scan).
-    async fn expand_chunks(
-        &self,
-        keys: &[(String, i32, surrealdb::types::RecordId)],
-    ) -> Result<std::collections::HashMap<(String, i32), String>> {
-        let mut result = std::collections::HashMap::new();
-        if keys.is_empty() {
-            return Ok(result);
-        }
-        // Chunk IDs are chunk:[page_id, chunk_index]: ±1 neighbours are
-        // direct primary-key fetches in every group mode.
-        let mut ids = Vec::new();
-        for (_, idx, pid) in keys {
-            for i in idx.saturating_sub(1)..=*idx + 1 {
-                ids.push(super::ids::chunk_id(pid, i as i64));
-            }
-        }
-        let mut resp = self
-            .query("SELECT page.url AS page_url, chunk_index, chunk_text FROM $ids")
-            .bind(("ids", ids))
-            .await?;
-        let raw: Vec<serde_json::Value> = resp.take(0)?;
-
-        // page_url -> (chunk_index -> text)
-        let mut by_page: std::collections::HashMap<
-            String,
-            std::collections::BTreeMap<i32, String>,
-        > = std::collections::HashMap::new();
-        for v in raw {
-            if let (Some(url), Some(idx), Some(text)) = (
-                v["page_url"].as_str(),
-                v["chunk_index"].as_i64(),
-                v["chunk_text"].as_str(),
-            ) {
-                by_page
-                    .entry(url.to_string())
-                    .or_default()
-                    .insert(idx as i32, text.to_string());
-            }
-        }
-
-        for (url, idx, _) in keys {
-            let Some(chunks) = by_page.get(url) else {
-                continue;
-            };
-            let parts: Vec<&str> = (idx.saturating_sub(1)..=*idx + 1)
-                .filter_map(|i| chunks.get(&i).map(|t| t.as_str()))
-                .collect();
-            if !parts.is_empty() {
-                result.insert((url.clone(), *idx), parts.join("\n\n"));
-            }
-        }
-        Ok(result)
-    }
-
     /// Build KNN SQL query using HNSW index.
     /// Uses SurrealDB 4.0's `<|K, EF|>` operator for approximate nearest neighbor search.
     fn knn_chunk_sql(
@@ -347,6 +313,7 @@ impl DbClient {
         };
         format!(
             "SELECT page.url AS page_url, page.title AS page_title,
+             page.`group` AS page_group, page.crawled_at AS crawled_at,
              chunk_text, heading_path, chunk_index,
              vector::distance::knn() AS {alias}
              FROM chunk WHERE embedding <|{limit}, {ef}|> $embedding{conditions}"
@@ -420,6 +387,7 @@ impl DbClient {
         // bounded candidate set and ranking locally is ~10x faster.
         let sql = format!(
             "SELECT page AS page_id, page.url AS page_url, page.title AS page_title, \
+             page.`group` AS page_group, page.crawled_at AS crawled_at, \
              chunk_text, heading_path, chunk_index, embedding \
              FROM chunk{cond}"
         );

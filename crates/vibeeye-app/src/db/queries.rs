@@ -71,7 +71,7 @@ impl DbClient {
     ) -> Result<Vec<QueryResult>> {
         let raw: Vec<serde_json::Value> = if let Some(g) = group {
             self.query(
-                "SELECT url, title, content,
+                "SELECT url, title, content, crawled_at,
                  search::score(0) AS score
                  FROM page WHERE `group` = $group AND content @@ $query
                  ORDER BY score DESC LIMIT $limit",
@@ -83,7 +83,7 @@ impl DbClient {
             .take(0)?
         } else {
             self.query(
-                "SELECT url, title, content,
+                "SELECT url, title, content, crawled_at,
                  search::score(0) AS score
                  FROM page WHERE content @@ $query
                  ORDER BY score DESC LIMIT $limit",
@@ -103,6 +103,11 @@ impl DbClient {
                     title: v.get("title")?.as_str()?.to_string(),
                     snippet,
                     score: v.get("score")?.as_f64(),
+                    crawled_at: v
+                        .get("crawled_at")
+                        .and_then(|c| c.as_str())
+                        .and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok())
+                        .map(|c| c.with_timezone(&chrono::Utc)),
                 })
             })
             .collect();

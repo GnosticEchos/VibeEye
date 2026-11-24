@@ -83,6 +83,10 @@ pub struct QueryResult {
     pub title: String,
     pub snippet: String,
     pub score: Option<f64>,
+    /// When the source page was last crawled/verified (provenance for agents:
+    /// cite the source and its freshness, not just the text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawled_at: Option<DateTime<Utc>>,
 }
 
 /// Minimal stats about a crawl group.
@@ -120,6 +124,9 @@ pub struct VectorResult {
     /// Named for what it is — not a "score".
     #[serde(rename = "vector_distance", alias = "score")]
     pub vector_distance: f64,
+    /// When the source page was last crawled/verified (provenance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawled_at: Option<DateTime<Utc>>,
 }
 
 /// Result of a hybrid BM25 + vector search.
@@ -134,6 +141,13 @@ pub struct HybridResult {
     /// Vector distance (lower = more similar).
     #[serde(rename = "vector_distance", alias = "vector_score")]
     pub vector_distance: Option<f64>,
+    /// Section-complete context: the full heading section containing the hit
+    /// (falls back to ±1 chunks when the section is unbounded/oversized).
+    /// Prefer this over `chunk_text` when reasoning — it avoids acting on
+    /// partial statements.
     #[serde(default)]
     pub expanded_text: String,
+    /// When the source page was last crawled/verified (provenance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawled_at: Option<DateTime<Utc>>,
 }

@@ -51,13 +51,16 @@ mod tests {
     use surrealdb::types::ToSql;
 
     #[test]
-    fn page_id_round_trips_through_parse() {
+    fn parse_simple_must_not_be_used_for_compound_ids() {
+        // parse_simple treats everything after ':' as a STRING key. For
+        // compound array keys that produces a DIFFERENT record (backtick
+        // string key vs native array key) which silently matches nothing.
+        // Compound IDs must be constructed natively (page_id/chunk_id).
         let id = page_id("g", "https://x/a?b=c&d='e'");
-        let parsed = RecordId::parse_simple(&id.to_sql()).expect("parse");
-        assert_eq!(
-            parsed.to_sql(),
-            RecordId::parse_simple(&parsed.to_sql()).unwrap().to_sql()
-        );
+        let misparsed = RecordId::parse_simple(&id.to_sql()).expect("parse");
+        assert_ne!(misparsed, id, "string-key parse is NOT the compound id");
+        // Native reconstruction is the correct round-trip.
+        assert_eq!(page_id("g", "https://x/a?b=c&d='e'"), id);
     }
 
     #[test]
