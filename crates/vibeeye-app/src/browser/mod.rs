@@ -170,22 +170,29 @@ impl BrowserSession {
     }
 
     /// Mid-job health check. Servo cannot be restarted in-process (global
-    /// Opts OnceLock), so this only logs when thresholds are crossed; the
-    /// engine stays alive for the process lifetime.
+    /// Opts OnceLock), so this only logs when live degradation signals (memory
+    /// pressure / consecutive failures) are crossed. The warning is emitted
+    /// once per pressure episode, not on every navigation; the periodic
+    /// `log_health_status` line carries the ongoing memory trend.
     pub async fn restart_if_unhealthy(&mut self) -> Result<()> {
         if is_test_mode() || self.engine.is_none() {
             return Ok(());
         }
-        let should_restart = GLOBAL_METRICS
-            .get()
-            .map(|m| {
-                let mut g = m.lock().unwrap();
-                g.update_memory();
-                g.should_restart(&self.thresholds).should_restart()
-            })
-            .unwrap_or(false);
-        if should_restart {
-            tracing::warn!("engine unhealthy (in-process restart unsupported; continuing)");
+        if let Some(m) = GLOBAL_METRICS.get() {
+            let mut g = m.lock().unwrap();
+            g.update_memory();
+            let reason = g.should_restart(&self.thresholds);
+            if reason.should_restart() {
+                if !g.pressure_warned {
+                    tracing::warn!(
+                        reason = reason.description(),
+                        "engine under pressure (in-process restart unsupported; continuing)"
+                    );
+                    g.pressure_warned = true;
+                }
+            } else {
+                g.pressure_warned = false;
+            }
         }
         Ok(())
     }

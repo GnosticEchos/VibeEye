@@ -3,30 +3,30 @@
 //! Collects memory, performance, and resource metrics to detect
 //! Servo/SpiderMonkey pressure before borrow hazards cause crashes.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use sysinfo::{Process, System};
 use tracing::debug;
 
-/// Thresholds for triggering engine restart
+/// Thresholds for flagging engine degradation.
+///
+/// Servo cannot be restarted in-process (global `Opts` OnceLock), so these are
+/// advisory signals, not restart triggers. Only *live* degradation is tracked:
+/// memory pressure and consecutive navigation failures. Page-count and uptime
+/// limits were restart-era bounds and are intentionally absent — long crawls
+/// rely on incremental re-crawl across process invocations instead.
 #[derive(Debug, Clone)]
 pub struct HealthThresholds {
-    /// Maximum memory usage in MB before restart
+    /// Maximum memory usage in MB before flagging pressure
     pub max_memory_mb: u64,
-    /// Maximum number of pages processed before restart
-    pub max_pages: usize,
-    /// Maximum engine uptime before restart (prevents accumulation)
-    pub max_uptime: Duration,
-    /// Maximum consecutive navigation failures before restart
+    /// Maximum consecutive navigation failures before flagging
     pub max_consecutive_failures: usize,
 }
 
 impl Default for HealthThresholds {
     fn default() -> Self {
         Self {
-            max_memory_mb: 2048,                   // 2GB limit
-            max_pages: 300,                        // Restart after 300 pages
-            max_uptime: Duration::from_secs(1800), // 30 minutes
-            max_consecutive_failures: 5,           // 5 consecutive failures
+            max_memory_mb: 2048,         // 2GB limit
+            max_consecutive_failures: 5, // 5 consecutive failures
         }
     }
 }
@@ -56,6 +56,9 @@ pub struct EngineMetrics {
     pub js_evaluations: usize,
     /// Total WebView creations (pipeline switches)
     pub webview_creations: usize,
+    /// Whether a degradation warning has already been emitted for the current
+    /// pressure episode (dedups the per-navigation health check).
+    pub pressure_warned: bool,
 }
 
 impl Default for EngineMetrics {
@@ -72,6 +75,7 @@ impl Default for EngineMetrics {
             avg_load_time_ms: 0.0,
             js_evaluations: 0,
             webview_creations: 0,
+            pressure_warned: false,
         }
     }
 }
@@ -123,30 +127,17 @@ impl EngineMetrics {
         }
     }
 
-    /// Check if engine should restart based on health thresholds
+    /// Check if the engine is degraded based on live health signals.
+    ///
+    /// Advisory only — Servo cannot be restarted in-process. Memory pressure
+    /// and consecutive failures are the actionable signals; page count and
+    /// uptime are not (they would flag every long crawl regardless of health).
     pub fn should_restart(&self, thresholds: &HealthThresholds) -> RestartReason {
         // Check memory pressure
         if self.memory_mb >= thresholds.max_memory_mb {
             return RestartReason::MemoryPressure {
                 current_mb: self.memory_mb,
                 threshold_mb: thresholds.max_memory_mb,
-            };
-        }
-
-        // Check page count
-        if self.pages_processed >= thresholds.max_pages {
-            return RestartReason::PageLimit {
-                current: self.pages_processed,
-                limit: thresholds.max_pages,
-            };
-        }
-
-        // Check uptime
-        let uptime = self.start_time.elapsed();
-        if uptime >= thresholds.max_uptime {
-            return RestartReason::UptimeLimit {
-                elapsed: uptime,
-                limit: thresholds.max_uptime,
             };
         }
 
@@ -170,7 +161,8 @@ impl EngineMetrics {
         RestartReason::None
     }
 
-    /// Get a health score (0-100, higher is healthier)
+    /// Get a health score (0-100, higher is healthier) from live signals:
+    /// memory headroom and navigation failure rate.
     pub fn health_score(&self, thresholds: &HealthThresholds) -> u8 {
         let mut score = 100u8;
 
@@ -178,12 +170,6 @@ impl EngineMetrics {
         let memory_pct = (self.memory_mb * 100) / thresholds.max_memory_mb.max(1);
         if memory_pct > 80 {
             score = score.saturating_sub((memory_pct - 80) as u8);
-        }
-
-        // Deduct for page count
-        let page_pct = (self.pages_processed * 100) / thresholds.max_pages.max(1);
-        if page_pct > 70 {
-            score = score.saturating_sub((page_pct - 70) as u8 / 2);
         }
 
         // Deduct for failures
@@ -194,24 +180,15 @@ impl EngineMetrics {
             }
         }
 
-        // Deduct for uptime
-        let uptime_pct =
-            (self.start_time.elapsed().as_secs() * 100) / thresholds.max_uptime.as_secs().max(1);
-        if uptime_pct > 80 {
-            score = score.saturating_sub((uptime_pct - 80) as u8 / 2);
-        }
-
         score
     }
 }
 
-/// Reason for engine restart
+/// Reason the engine is flagged as degraded (advisory; no in-process restart).
 #[derive(Debug, Clone)]
 pub enum RestartReason {
     None,
     MemoryPressure { current_mb: u64, threshold_mb: u64 },
-    PageLimit { current: usize, limit: usize },
-    UptimeLimit { elapsed: Duration, limit: Duration },
     ConsecutiveFailures { count: usize, threshold: usize },
 }
 
@@ -231,12 +208,6 @@ impl RestartReason {
                     "Memory pressure: {}MB / {}MB threshold",
                     current_mb, threshold_mb
                 )
-            }
-            RestartReason::PageLimit { current, limit } => {
-                format!("Page limit reached: {} / {} pages", current, limit)
-            }
-            RestartReason::UptimeLimit { elapsed, limit } => {
-                format!("Uptime limit reached: {:?} / {:?}", elapsed, limit)
             }
             RestartReason::ConsecutiveFailures { count, threshold } => {
                 format!("Consecutive failures: {} / {} threshold", count, threshold)
@@ -314,17 +285,25 @@ mod tests {
     }
 
     #[test]
-    fn test_should_restart_pages() {
+    fn test_page_count_alone_does_not_flag() {
+        // Page count is not a degradation signal (no in-process restart); a
+        // long crawl with healthy memory/failures must not be flagged.
         let metrics = EngineMetrics {
             pages_processed: 500,
+            memory_mb: 500,
             ..EngineMetrics::new()
         };
-        let thresholds = HealthThresholds {
-            max_pages: 300,
-            ..Default::default()
-        };
+        let reason = metrics.should_restart(&HealthThresholds::default());
+        assert!(!reason.should_restart());
+    }
 
-        let reason = metrics.should_restart(&thresholds);
+    #[test]
+    fn test_should_restart_consecutive_failures() {
+        let metrics = EngineMetrics {
+            consecutive_failures: 5,
+            ..EngineMetrics::new()
+        };
+        let reason = metrics.should_restart(&HealthThresholds::default());
         assert!(reason.should_restart());
     }
 
