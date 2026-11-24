@@ -10,6 +10,8 @@ pub(crate) mod content_type;
 pub mod extract;
 #[cfg(feature = "servo")]
 pub mod snapshot;
+#[cfg(feature = "servo")]
+pub(crate) mod sniff;
 
 #[cfg(all(test, feature = "servo"))]
 mod tests;

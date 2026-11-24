@@ -88,6 +88,29 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             local_storage: None,
         };
 
+        // Same content policy as the Servo path: never persist stylesheets,
+        // scripts, media, or binaries as pages.
+        if crate::tools::content_type::classify(capture.content_type.as_deref(), &capture.html)
+            == crate::tools::content_type::BodyKind::Skip
+        {
+            tracing::debug!(%url, ct = ?capture.content_type, "spider: skipped non-content type");
+            errors += 1;
+            results.push(CrawlResult::failed(
+                &url,
+                0,
+                &opts.format,
+                &format!(
+                    "skipped non-content type ({})",
+                    capture.content_type.as_deref().unwrap_or("unknown")
+                ),
+            ));
+            if results.len() >= 50 {
+                emit_results(&results, &opts).await?;
+                results.clear();
+            }
+            continue;
+        }
+
         // Layer 1 (6.7): ETag/Last-Modified match against a freshness-tracking
         // sink → skip rendering and extraction entirely (BUG-7).
         let mut layer1: Option<CrawlResult> = None;

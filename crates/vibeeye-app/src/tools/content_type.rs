@@ -17,6 +17,10 @@ pub(crate) enum BodyKind {
     Render,
     /// Use the fetched body verbatim — no browser navigation needed.
     Verbatim,
+    /// Not page content (stylesheets, scripts, media, binaries): do not
+    /// render or persist. Document/archive assets route to the xberg
+    /// pipeline in a later step; until then they are skipped with a log.
+    Skip,
 }
 
 /// Text-family MIME types whose bodies are already complete documents.
@@ -31,6 +35,33 @@ const VERBATIM_TYPES: &[&str] = &[
     "text/yaml",
     "application/yaml",
     "application/toml",
+];
+
+/// Non-content MIME types: browser resources and media that never carry
+/// page text. Prefix matches cover families (image/*, font/*, …).
+const SKIP_TYPES: &[&str] = &[
+    "text/css",
+    "application/javascript",
+    "text/javascript",
+    "application/wasm",
+    "image/",
+    "font/",
+    "audio/",
+    "video/",
+];
+
+/// Binary document/archive types — future xberg asset candidates.
+const ASSET_TYPES: &[&str] = &[
+    "application/pdf",
+    "application/zip",
+    "application/gzip",
+    "application/x-tar",
+    "application/x-7z-compressed",
+    "application/vnd.openxmlformats-officedocument",
+    "application/msword",
+    "application/vnd.ms-excel",
+    "application/vnd.ms-powerpoint",
+    "application/epub+zip",
 ];
 
 /// MIME essence: the part before `;` (parameters like `charset=utf-8`),
@@ -48,10 +79,54 @@ pub(crate) fn classify(content_type: Option<&str>, body: &str) -> BodyKind {
         return BodyKind::Render;
     };
     let mime = essence(ct);
+    if SKIP_TYPES
+        .iter()
+        .any(|t| mime.eq_ignore_ascii_case(t) || (t.ends_with('/') && mime.starts_with(t)))
+    {
+        return BodyKind::Skip;
+    }
+    if ASSET_TYPES
+        .iter()
+        .any(|t| mime.eq_ignore_ascii_case(t) || mime.starts_with(t))
+    {
+        return BodyKind::Skip;
+    }
     if VERBATIM_TYPES.iter().any(|t| mime.eq_ignore_ascii_case(t)) && !looks_like_html(body) {
         BodyKind::Verbatim
     } else {
         BodyKind::Render
+    }
+}
+
+/// True when the header is absent or too generic to route on — the case
+/// where content sniffing (Magika) adds signal.
+pub(crate) fn needs_sniff(content_type: Option<&str>) -> bool {
+    match content_type {
+        None => true,
+        Some(ct) => essence(ct).eq_ignore_ascii_case("application/octet-stream"),
+    }
+}
+
+/// Route a body by a Magika sniff result (group + label + confidence).
+///
+/// Keys on the *group*, never the exact mime string: labels are unstable
+/// across model versions and low-confidence predictions fall back to
+/// filename labels. CSS/JS are `code` but are browser resources, not content.
+pub(crate) fn route_sniffed(group: &str, label: &str, score: f32) -> BodyKind {
+    if score < 0.5 {
+        return BodyKind::Skip;
+    }
+    match group {
+        "text" | "code" => {
+            if matches!(label, "css" | "javascript") {
+                BodyKind::Skip
+            } else {
+                BodyKind::Verbatim
+            }
+        }
+        // document/archive → xberg asset pipeline (later step); everything
+        // else (image, font, executable, inode, unknown, …) is not content.
+        _ => BodyKind::Skip,
     }
 }
 
@@ -124,9 +199,6 @@ mod tests {
             "text/html; charset=utf-8",
             "application/xhtml+xml",
             "application/octet-stream",
-            "text/css",
-            "application/javascript",
-            "image/png",
         ] {
             assert_eq!(
                 classify(Some(ct), "<html></html>"),
@@ -157,6 +229,50 @@ mod tests {
         // An HTML code sample later in the doc must not flip the routing.
         let body = "# Guide\n\n```html\n<html><body>x</body></html>\n```\n";
         assert_eq!(classify(Some("text/markdown"), body), BodyKind::Verbatim);
+    }
+
+    #[test]
+    fn non_content_types_are_skipped() {
+        for ct in [
+            "text/css",
+            "text/css; charset=utf-8",
+            "application/javascript",
+            "text/javascript",
+            "image/png",
+            "image/svg+xml",
+            "font/woff2",
+            "audio/mpeg",
+            "video/mp4",
+            "application/wasm",
+            "application/pdf",
+            "application/zip",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ] {
+            assert_eq!(classify(Some(ct), "bytes"), BodyKind::Skip, "{ct}");
+        }
+    }
+
+    #[test]
+    fn sniff_needed_only_for_absent_or_generic() {
+        assert!(needs_sniff(None));
+        assert!(needs_sniff(Some("application/octet-stream")));
+        assert!(!needs_sniff(Some("text/html")));
+        assert!(!needs_sniff(Some("text/plain; charset=utf-8")));
+    }
+
+    #[test]
+    fn sniffed_routing_keys_on_group() {
+        use BodyKind::*;
+        assert_eq!(route_sniffed("text", "markdown", 0.99), Verbatim);
+        assert_eq!(route_sniffed("code", "python", 0.95), Verbatim);
+        assert_eq!(route_sniffed("code", "css", 0.99), Skip);
+        assert_eq!(route_sniffed("code", "javascript", 0.99), Skip);
+        assert_eq!(route_sniffed("document", "pdf", 0.99), Skip);
+        assert_eq!(route_sniffed("archive", "zip", 0.99), Skip);
+        assert_eq!(route_sniffed("executable", "elf", 0.99), Skip);
+        assert_eq!(route_sniffed("unknown", "txt", 0.99), Skip);
+        // Low confidence never routes to content.
+        assert_eq!(route_sniffed("text", "markdown", 0.3), Skip);
     }
 
     #[test]

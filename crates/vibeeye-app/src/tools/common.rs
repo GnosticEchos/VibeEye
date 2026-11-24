@@ -190,6 +190,44 @@ pub(crate) async fn capture_page_with_metadata(
     let http_status = metadata.as_ref().map(|m| m.status);
     let content_type = metadata.as_ref().and_then(|m| m.content_type.clone());
 
+    // Header-based routing first: known non-content types (CSS/JS/media/
+    // binaries) are skipped without rendering or persisting.
+    let mut content_type = content_type;
+    if let Some(body) = metadata.as_ref().and_then(|m| m.static_html.as_deref()) {
+        match classify(content_type.as_deref(), body) {
+            BodyKind::Skip => {
+                return Err(Error::Extraction(format!(
+                    "skipped non-content type ({})",
+                    content_type.as_deref().unwrap_or("unknown")
+                )));
+            }
+            BodyKind::Render
+                if crate::tools::content_type::needs_sniff(content_type.as_deref()) =>
+            {
+                // Absent/generic header: let Magika classify the bytes.
+                if let Some(s) = crate::tools::sniff::sniff(body.as_bytes()).await {
+                    let kind =
+                        crate::tools::content_type::route_sniffed(&s.group, &s.label, s.score);
+                    tracing::debug!(
+                        group = %s.group, label = %s.label, score = s.score, ?kind,
+                        "magika sniff routed ambiguous content"
+                    );
+                    match kind {
+                        BodyKind::Skip => {
+                            return Err(Error::Extraction(format!(
+                                "skipped non-content body (magika: {}/{})",
+                                s.group, s.label
+                            )));
+                        }
+                        BodyKind::Verbatim => content_type = Some(s.mime_type),
+                        BodyKind::Render => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     // MIME-aware fast path: text-family bodies (Markdown, JSON, CSV, …) are
     // complete documents already fetched by the probe. Servo cannot render
     // them (it paints "Unknown content type"), so skip navigation entirely.
