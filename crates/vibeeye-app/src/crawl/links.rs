@@ -20,6 +20,65 @@ pub fn extract_links(html: &str, base_url: &Url) -> Vec<String> {
     links
 }
 
+/// Extract Markdown link targets (`[text](target)`) from a Markdown body,
+/// resolving relative URLs against the base. Images (`![alt](src)`) and
+/// non-navigable schemes are skipped, mirroring [`extract_links`] semantics.
+/// Fenced code blocks are ignored so sample code doesn't seed the frontier.
+pub fn extract_markdown_links(md: &str, base_url: &Url) -> Vec<String> {
+    let mut links = Vec::new();
+    let mut in_fence = false;
+    for line in md.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'['
+                && (i == 0 || bytes[i - 1] != b'!')
+                && let Some(close) = find_close_bracket(line, i)
+                && line[close + 1..].starts_with('(')
+                && let Some(end) = line[close + 2..].find(')')
+            {
+                let target = line[close + 2..close + 2 + end].trim();
+                // Strip an optional link title: [t](url "title")
+                let target = target.split_whitespace().next().unwrap_or("");
+                if let Some(absolute) = resolve_link(target, base_url) {
+                    links.push(absolute);
+                }
+                i = close + 2 + end + 1;
+                continue;
+            }
+            i += 1;
+        }
+    }
+    links
+}
+
+/// Index of the `]` closing the `[` at `open`, accounting for one nesting
+/// level (e.g. `[![img](src)](target)` inner brackets).
+fn find_close_bracket(line: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, ch) in line.char_indices().skip_while(|(i, _)| *i < open) {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Resolve a potentially-relative link against a base URL.
 ///
 /// Returns `None` for fragments, `javascript:`, `mailto:`, `tel:`,
@@ -146,6 +205,25 @@ mod tests {
         assert!(is_same_origin("http://localhost:8000/a", &local));
         assert!(!is_same_origin("http://localhost:9000/a", &local));
         assert!(!is_same_origin("http://example.com/page", &origin));
+    }
+
+    #[test]
+    fn test_extract_markdown_links() {
+        let md = "# Doc\n\nSee [install](./install.md) and [API](https://example.com/api).\n\
+                  ![logo](logo.png)\n\
+                  [anchor](#section) [mail](mailto:a@b.c)\n\
+                  ```md\n[fake](https://fake.example)\n```\n\
+                  [titled](page.md \"Title\")\n";
+        let base = Url::parse("https://example.com/docs/guide.md").unwrap();
+        let links = extract_markdown_links(md, &base);
+        assert!(links.contains(&"https://example.com/docs/install.md".to_string()));
+        assert!(links.contains(&"https://example.com/api".to_string()));
+        assert!(links.contains(&"https://example.com/docs/page.md".to_string()));
+        assert_eq!(
+            links.len(),
+            3,
+            "images, anchors, mailto, fenced code skipped: {links:?}"
+        );
     }
 
     #[test]

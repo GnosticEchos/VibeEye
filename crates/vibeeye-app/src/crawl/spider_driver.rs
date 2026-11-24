@@ -80,6 +80,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             url: url.clone(),
             etag: hdr(reqwest::header::ETAG),
             last_modified: hdr(reqwest::header::LAST_MODIFIED),
+            content_type: hdr(reqwest::header::CONTENT_TYPE),
             content_hash: Some(crate::tools::common::content_hash(&html)),
             html,
             title: None,
@@ -156,6 +157,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                             static_html: Some(capture.html.clone()),
                             etag: capture.etag.clone(),
                             last_modified: capture.last_modified.clone(),
+                            content_type: capture.content_type.clone(),
                         };
                         match crate::tools::common::capture_page_with_metadata(
                             session,
@@ -201,7 +203,16 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                     // same as the Servo path.
                     let page_url = url::Url::parse(&capture.url)
                         .unwrap_or_else(|_| url::Url::parse("http://localhost").unwrap());
-                    let links: Vec<String> = crate::crawl::extract_links(&capture.html, &page_url)
+                    let body_links = if crate::tools::content_type::classify(
+                        capture.content_type.as_deref(),
+                        &capture.html,
+                    ) == crate::tools::content_type::BodyKind::Verbatim
+                    {
+                        crate::crawl::extract_markdown_links(&capture.html, &page_url)
+                    } else {
+                        crate::crawl::extract_links(&capture.html, &page_url)
+                    };
+                    let links: Vec<String> = body_links
                         .iter()
                         .map(|l| crate::crawl::normalize_url(l))
                         .filter(|l| !opts.same_origin || crate::crawl::is_same_origin(l, &page_url))

@@ -342,6 +342,7 @@ fn test_extract_and_build_success() {
         etag: None,
         last_modified: None,
         content_hash: None,
+        content_type: None,
     };
 
     let result = extract_and_build(
@@ -356,4 +357,62 @@ fn test_extract_and_build_success() {
     assert_eq!(result.title, Some("Test Page".to_string()));
     assert!(result.error.is_none());
     assert_eq!(result.format, "markdown");
+}
+
+#[test]
+fn test_extract_and_build_verbatim_markdown() {
+    let md = "# Agent Instructions\n\nFollow [setup](./setup.md) first.\n\n```html\n<html>sample</html>\n```\n";
+    let capture = PageCapture {
+        url: "https://example.com/docs/instructions.md".to_string(),
+        html: md.to_string(),
+        title: Some("Agent Instructions".to_string()),
+        http_status: Some(200),
+        local_storage: None,
+        etag: None,
+        last_modified: None,
+        content_hash: None,
+        content_type: Some("text/markdown; charset=utf-8".to_string()),
+    };
+
+    let result = extract_and_build(
+        "https://example.com/docs/instructions.md",
+        1,
+        capture,
+        ContentFormat::Markdown,
+        None,
+    );
+    assert!(result.error.is_none());
+    // Body is preserved verbatim — no HTML distillation, fences intact.
+    assert_eq!(result.content, md);
+    assert_eq!(result.format, "markdown");
+    assert_eq!(result.links_found, 1);
+    assert_eq!(
+        result.content_hash,
+        Some(crate::tools::common::content_hash(md))
+    );
+}
+
+#[test]
+fn test_extract_and_build_verbatim_json_format_label() {
+    let capture = PageCapture {
+        url: "https://example.com/api/data.json".to_string(),
+        html: "{\"key\": \"value\"}".to_string(),
+        title: None,
+        http_status: Some(200),
+        local_storage: None,
+        etag: None,
+        last_modified: None,
+        content_hash: None,
+        content_type: Some("application/json".to_string()),
+    };
+    let result = extract_and_build(
+        "https://example.com/api/data.json",
+        0,
+        capture,
+        ContentFormat::Markdown,
+        None,
+    );
+    assert!(result.error.is_none());
+    assert_eq!(result.content, "{\"key\": \"value\"}");
+    assert_eq!(result.format, "json");
 }

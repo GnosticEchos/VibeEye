@@ -3,8 +3,9 @@
 //! Concrete tool implementations for browser operations.
 
 #[cfg(feature = "servo")]
-#[cfg(feature = "servo")]
 pub mod common;
+#[cfg(feature = "servo")]
+pub(crate) mod content_type;
 #[cfg(feature = "servo")]
 pub mod extract;
 #[cfg(feature = "servo")]
@@ -13,7 +14,6 @@ pub mod snapshot;
 #[cfg(all(test, feature = "servo"))]
 mod tests;
 
-#[cfg(feature = "servo")]
 #[cfg(feature = "servo")]
 pub use extract::{ExtractInput, ExtractOutput, ExtractTool};
 #[cfg(feature = "servo")]

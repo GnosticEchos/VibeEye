@@ -68,6 +68,38 @@ pub fn extract(html: &str, format: ContentFormat) -> Result<String> {
     }
 }
 
+/// Extract content from a non-HTML body (Markdown, JSON, CSV, …) that was
+/// fetched verbatim. The body is already a complete document: markdown is
+/// returned as-is; other text-family formats are only distilled when plain
+/// text is requested.
+pub fn extract_verbatim(body: &str, format: ContentFormat) -> String {
+    match format {
+        ContentFormat::Text => body.split_whitespace().collect::<Vec<_>>().join(" "),
+        _ => body.to_string(),
+    }
+}
+
+/// First level-1 ATX heading of a Markdown document, used as the page title
+/// (there is no HTML `<title>` to read). Skips fenced code blocks so a `#`
+/// comment inside a shell sample is not mistaken for a heading.
+pub fn markdown_title(md: &str) -> Option<String> {
+    let mut in_fence = false;
+    for line in md.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence && let Some(rest) = trimmed.strip_prefix("# ") {
+            let title = rest.trim();
+            if !title.is_empty() {
+                return Some(title.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Simple HTML-to-text stripper.
 ///
 /// Used for `ContentFormat::Text` — a fast, lossy conversion that
@@ -187,5 +219,32 @@ mod tests {
         let input = "# Heading\n\nBody text.  \n\n\n\nMore text.\t\n";
         let cleaned = remove_nav_and_analytics_noise(input);
         assert_eq!(cleaned, "# Heading\n\nBody text.\n\nMore text.");
+    }
+
+    #[test]
+    fn markdown_title_reads_first_h1() {
+        assert_eq!(
+            markdown_title("Intro line\n\n# Real Title\n\n## Sub\n"),
+            Some("Real Title".to_string())
+        );
+        assert_eq!(markdown_title("## Only h2\n\ntext"), None);
+        assert_eq!(markdown_title(""), None);
+    }
+
+    #[test]
+    fn markdown_title_skips_fenced_code() {
+        let md = "```sh\n# comment not a heading\necho hi\n```\n\n# Actual Title\n";
+        assert_eq!(markdown_title(md), Some("Actual Title".to_string()));
+    }
+
+    #[test]
+    fn verbatim_extraction_passthrough_and_text() {
+        let md = "# T\n\nbody  with\nlines\n";
+        assert_eq!(extract_verbatim(md, ContentFormat::Markdown), md);
+        assert_eq!(extract_verbatim(md, ContentFormat::Html), md);
+        assert_eq!(
+            extract_verbatim(md, ContentFormat::Text),
+            "# T body with lines"
+        );
     }
 }

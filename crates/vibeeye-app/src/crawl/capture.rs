@@ -68,9 +68,27 @@ pub(crate) fn extract_and_build(
 ) -> CrawlResult {
     let page_url =
         Url::parse(&capture.url).unwrap_or_else(|_| Url::parse("http://localhost").unwrap());
-    let links_found = extract_links(&capture.html, &page_url).len();
 
-    match extraction::extract(&capture.html, format) {
+    // Text-family bodies are already complete documents — no HTML pipeline.
+    // The stored format is the content's true type (markdown/json/…), not the
+    // requested HTML-distillation format.
+    let verbatim = capture.content_type.as_deref().is_some_and(|ct| {
+        crate::tools::content_type::classify(Some(ct), &capture.html)
+            == crate::tools::content_type::BodyKind::Verbatim
+    });
+    let links_found = if verbatim {
+        extract_markdown_links(&capture.html, &page_url).len()
+    } else {
+        extract_links(&capture.html, &page_url).len()
+    };
+
+    let extracted = if verbatim {
+        Ok(extraction::extract_verbatim(&capture.html, format))
+    } else {
+        extraction::extract(&capture.html, format)
+    };
+
+    match extracted {
         Ok(content) => CrawlResult {
             url: capture.url.clone(),
             requested_url: url.to_string(),
@@ -79,7 +97,12 @@ pub(crate) fn extract_and_build(
             // content, not the rendered DOM (outerHTML varies across loads).
             content_hash: Some(crate::tools::common::content_hash(&content)),
             content,
-            format: format_name(&format),
+            format: if verbatim {
+                crate::tools::content_type::verbatim_format(capture.content_type.as_deref())
+                    .to_string()
+            } else {
+                format_name(&format)
+            },
             title: capture.title,
             links_found,
             error: None,

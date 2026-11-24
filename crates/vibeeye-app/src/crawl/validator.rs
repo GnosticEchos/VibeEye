@@ -121,6 +121,7 @@ mod tests {
             etag: None,
             last_modified: None,
             content_hash: None,
+            content_type: None,
         }
     }
 

@@ -24,7 +24,7 @@ pub mod validator;
 
 pub use crate::output;
 pub use crate::output::{CrawlResult, build_manifest_entry, write_manifest};
-pub use links::{extract_links, is_same_origin, normalize_url};
+pub use links::{extract_links, extract_markdown_links, is_same_origin, normalize_url};
 
 /// Options that drive a crawl job.
 #[derive(Debug, Clone)]
@@ -257,7 +257,7 @@ async fn crawl_one_page(
                     let links: Vec<String> = meta
                         .static_html
                         .as_deref()
-                        .map(|h| extract_links(h, &page_url))
+                        .map(|h| extract_body_links(h, &page_url, meta.content_type.as_deref()))
                         .unwrap_or_default();
                     enqueue_discovered_links(&links, depth, base_url, opts, visited, queue);
                     let links_found = links.len();
@@ -317,20 +317,30 @@ async fn crawl_one_page(
     // reflects the true base for relative href resolution.
     let page_url = Url::parse(&capture.url).unwrap_or_else(|_| base_url.clone());
 
-    // Compare raw HTML links vs live DOM links to decide if page is SPA-rendered
-    let raw_links = extract_links(&capture.html, &page_url);
-    let dom_links = session.get_dom_links().await.unwrap_or_default();
-    let use_dom = dom_links.len() > raw_links.len().saturating_mul(2) && dom_links.len() > 5;
+    // Text-family captures (Markdown/JSON/…) bypass the DOM-link comparison:
+    // there is no rendered DOM to compare against.
+    let verbatim = capture.content_type.as_deref().is_some_and(|ct| {
+        crate::tools::content_type::classify(Some(ct), &capture.html)
+            == crate::tools::content_type::BodyKind::Verbatim
+    });
 
-    if use_dom {
-        debug!(%url, raw = raw_links.len(), dom = dom_links.len(), "using rendered DOM links");
-        enqueue_discovered_links(&dom_links, depth, base_url, opts, visited, queue);
+    let chosen: Vec<String> = if verbatim {
+        extract_body_links(&capture.html, &page_url, capture.content_type.as_deref())
     } else {
-        enqueue_discovered_links(&raw_links, depth, base_url, opts, visited, queue);
-    }
+        // Compare raw HTML links vs live DOM links to decide if page is SPA-rendered
+        let raw_links = extract_links(&capture.html, &page_url);
+        let dom_links = session.get_dom_links().await.unwrap_or_default();
+        let use_dom = dom_links.len() > raw_links.len().saturating_mul(2) && dom_links.len() > 5;
+        if use_dom {
+            debug!(%url, raw = raw_links.len(), dom = dom_links.len(), "using rendered DOM links");
+            dom_links
+        } else {
+            raw_links
+        }
+    };
+    enqueue_discovered_links(&chosen, depth, base_url, opts, visited, queue);
 
     // Same-origin-filtered, normalized links for relation persistence.
-    let chosen: &[String] = if use_dom { &dom_links } else { &raw_links };
     let links: Vec<String> = chosen
         .iter()
         .map(|l| normalize_url(l))

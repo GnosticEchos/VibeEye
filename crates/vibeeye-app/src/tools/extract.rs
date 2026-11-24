@@ -62,7 +62,31 @@ impl TypedTool for ExtractTool {
 
     async fn execute(&self, input: Self::Input) -> Result<Self::Output> {
         let capture = crate::tools::common::navigate_and_capture(&input.url).await?;
-        let content = crate::extraction::extract(&capture.html, parse_format(&input.format))?;
+        let format = parse_format(&input.format);
+
+        // Text-family responses (Markdown/JSON/CSV/…) are complete documents:
+        // return them verbatim with a truthful format label instead of
+        // HTML-distilling them.
+        let verbatim = capture.content_type.as_deref().is_some_and(|ct| {
+            crate::tools::content_type::classify(Some(ct), &capture.html)
+                == crate::tools::content_type::BodyKind::Verbatim
+        });
+        if verbatim {
+            let label =
+                crate::tools::content_type::verbatim_format(capture.content_type.as_deref());
+            return Ok(ExtractOutput {
+                url: capture.url,
+                content: crate::extraction::extract_verbatim(&capture.html, format),
+                format: if format == ContentFormat::Text {
+                    "text".to_string()
+                } else {
+                    label.to_string()
+                },
+                title: capture.title,
+            });
+        }
+
+        let content = crate::extraction::extract(&capture.html, format)?;
 
         Ok(ExtractOutput {
             url: capture.url,

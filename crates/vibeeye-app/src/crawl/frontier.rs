@@ -3,6 +3,23 @@
 
 use super::*;
 
+/// Extract navigable links from a response body, choosing the extractor by
+/// content type: Markdown link syntax for text-family bodies, HTML anchors
+/// otherwise.
+pub(super) fn extract_body_links(
+    body: &str,
+    base: &Url,
+    content_type: Option<&str>,
+) -> Vec<String> {
+    if crate::tools::content_type::classify(content_type, body)
+        == crate::tools::content_type::BodyKind::Verbatim
+    {
+        extract_markdown_links(body, base)
+    } else {
+        extract_links(body, base)
+    }
+}
+
 pub(super) async fn build_queue(
     opts: &CrawlOptions,
     seed_url: &str,

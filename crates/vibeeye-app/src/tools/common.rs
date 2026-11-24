@@ -2,6 +2,7 @@
 
 #[cfg(feature = "servo")]
 use crate::browser::BrowserSession;
+use crate::tools::content_type::{BodyKind, classify, is_markdown};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -22,6 +23,9 @@ pub struct PageCapture {
     pub last_modified: Option<String>,
     /// SHA-256 of the final HTML.
     pub content_hash: Option<String>,
+    /// Response Content-Type (full header value). Routes extraction: HTML is
+    /// rendered/distilled, text-family bodies are used verbatim.
+    pub content_type: Option<String>,
 }
 
 /// Outcome of the lightweight HTTP probe: final URL after redirects, the
@@ -33,6 +37,7 @@ pub(crate) struct UrlMetadata {
     pub static_html: Option<String>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
+    pub content_type: Option<String>,
 }
 
 /// Bodies larger than this are not retained by the probe. Sized to cover
@@ -76,6 +81,11 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
         .get(reqwest::header::LAST_MODIFIED)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     let final_url = response.url().to_string();
     let static_html = match response.content_length() {
         Some(len) if len > MAX_PROBE_BODY => None,
@@ -95,6 +105,7 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
         static_html,
         etag,
         last_modified,
+        content_type,
     })
 }
 
@@ -177,6 +188,37 @@ pub(crate) async fn capture_page_with_metadata(
         .unwrap_or_else(|| url.to_string());
     // Authoritative status from the HTTP layer; None when the probe failed.
     let http_status = metadata.as_ref().map(|m| m.status);
+    let content_type = metadata.as_ref().and_then(|m| m.content_type.clone());
+
+    // MIME-aware fast path: text-family bodies (Markdown, JSON, CSV, …) are
+    // complete documents already fetched by the probe. Servo cannot render
+    // them (it paints "Unknown content type"), so skip navigation entirely.
+    if let Some(body) = metadata.as_ref().and_then(|m| m.static_html.clone())
+        && classify(content_type.as_deref(), &body) == BodyKind::Verbatim
+    {
+        if let Some(status) = http_status
+            && status >= 400
+        {
+            return Err(Error::Navigation(format!("HTTP {status}")));
+        }
+        let title = if is_markdown(content_type.as_deref()) {
+            crate::extraction::markdown_title(&body)
+        } else {
+            None
+        };
+        let hash = content_hash(&body);
+        return Ok(PageCapture {
+            url: resolved_url,
+            html: body,
+            title,
+            http_status,
+            local_storage: None,
+            etag,
+            last_modified,
+            content_hash: Some(hash),
+            content_type,
+        });
+    }
 
     let load_timeout = opts.load_timeout.unwrap_or(Duration::from_secs(15));
     session
@@ -267,6 +309,7 @@ pub(crate) async fn capture_page_with_metadata(
         etag,
         last_modified,
         content_hash: Some(hash),
+        content_type,
     })
 }
 
