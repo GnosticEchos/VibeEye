@@ -28,6 +28,40 @@ fn page_id_from_row(v: &serde_json::Value) -> Option<surrealdb::types::RecordId>
     Some(crate::db::ids::page_id(group, url))
 }
 
+/// Strip markdown inline-link syntax from heading text for display.
+///
+/// mdBook/anchor headings arrive as `# [17. Embeddings](#17-embeddings)`;
+/// agents want `# 17. Embeddings`. Presentation-only: stored heading_path is
+/// unchanged, so section matching (which compares stored values) is unaffected.
+#[cfg(feature = "embeddings")]
+pub(super) fn clean_heading_path(path: Vec<String>) -> Vec<String> {
+    path.into_iter().map(|h| strip_inline_links(&h)).collect()
+}
+
+#[cfg(feature = "embeddings")]
+fn strip_inline_links(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '['
+            && let Some(close) = chars[i + 1..].iter().position(|&c| c == ']')
+        {
+            let label_end = i + 1 + close;
+            if chars.get(label_end + 1) == Some(&'(')
+                && let Some(paren) = chars[label_end + 2..].iter().position(|&c| c == ')')
+            {
+                out.extend(&chars[i + 1..label_end]);
+                i = label_end + 2 + paren + 1;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 #[cfg(feature = "embeddings")]
 impl DbClient {
     /// Vector similarity search over chunks using HNSW index.
@@ -44,7 +78,11 @@ impl DbClient {
 
         let results: Vec<crate::db::models::VectorResult> = raw
             .into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
+            .filter_map(|v| serde_json::from_value::<crate::db::models::VectorResult>(v).ok())
+            .map(|mut r| {
+                r.heading_path = clean_heading_path(r.heading_path);
+                r
+            })
             .collect();
 
         Ok(results)
@@ -180,7 +218,9 @@ impl DbClient {
                         v["page_url"].as_str().unwrap_or("").to_string(),
                         v["page_title"].as_str().map(|t| t.to_string()),
                         v["chunk_text"].as_str().unwrap_or("").to_string(),
-                        serde_json::from_value(v["heading_path"].clone()).unwrap_or_default(),
+                        clean_heading_path(
+                            serde_json::from_value(v["heading_path"].clone()).unwrap_or_default(),
+                        ),
                         v["chunk_index"].as_i64().unwrap_or(0) as i32,
                         Some(*dist),
                         pid,
@@ -194,7 +234,7 @@ impl DbClient {
                         hit.url.clone(),
                         hit.title.clone(),
                         first,
-                        headings,
+                        clean_heading_path(headings),
                         0,
                         None,
                         hit.id.clone(),
@@ -270,6 +310,7 @@ impl DbClient {
                 Ok(r) => r,
                 Err(_) => continue,
             };
+            hr.heading_path = clean_heading_path(hr.heading_path);
             hr.bm25_score = bm25_scores.get(&hr.page_url).copied();
             hr.vector_distance = Some(hr.vector_distance.unwrap_or(0.0));
             if let Some(pid) = page_id_from_row(v) {

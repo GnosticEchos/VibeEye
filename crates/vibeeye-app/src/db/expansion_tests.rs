@@ -170,3 +170,17 @@ async fn test_bm25_result_carries_crawled_at() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(feature = "embeddings")]
+#[test]
+fn test_heading_path_strips_anchor_links() {
+    let noisy = vec![
+        "# [17. Embeddings](#17-embeddings)".to_string(),
+        "## [Types of Embeddings](#types-of-embeddings)".to_string(),
+        "### Plain heading".to_string(),
+    ];
+    let cleaned = crate::db::search::clean_heading_path(noisy);
+    assert_eq!(cleaned[0], "# 17. Embeddings");
+    assert_eq!(cleaned[1], "## Types of Embeddings");
+    assert_eq!(cleaned[2], "### Plain heading");
+}

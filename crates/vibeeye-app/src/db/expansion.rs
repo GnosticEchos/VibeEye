@@ -155,18 +155,79 @@ impl DbClient {
                 let Some(chunk_text) = texts.get(&super::ids::chunk_id(pid, *chunk_idx)) else {
                     continue;
                 };
-                if text.len() + chunk_text.len() + 2 > MAX_EXPANSION_CHARS {
+                // Chunks overlap by design (embedding context). Joining them
+                // raw duplicates the shared text — strip the overlap.
+                let addition = overlap_trimmed(&text, chunk_text);
+                if text.len() + addition.len() + 2 > MAX_EXPANSION_CHARS {
                     break;
                 }
                 if !text.is_empty() {
-                    text.push_str("\n\n");
+                    // Overlap stripped → continuous text, no break injected;
+                    // otherwise a genuine chunk boundary gets a paragraph gap.
+                    if addition.len() == chunk_text.len() {
+                        text.push_str("\n\n");
+                    }
                 }
-                text.push_str(chunk_text);
+                text.push_str(addition);
             }
             if !text.is_empty() {
                 result.insert((url.clone(), *idx), text);
             }
         }
         Ok(result)
+    }
+}
+
+/// The part of `next` that is not already a suffix of `acc`.
+///
+/// The chunker overlaps adjacent chunks so embeddings keep context; when
+/// those chunks are concatenated for display the shared region must not be
+/// repeated. Finds the longest suffix of `acc` that is a prefix of `next`
+/// (char-boundary safe, bounded) and returns only the new remainder.
+fn overlap_trimmed<'a>(acc: &str, next: &'a str) -> &'a str {
+    /// Overlap is ~overlap_tokens (tens of tokens); 4 KiB covers any realistic
+    /// shared region without unbounded scanning.
+    const MAX_OVERLAP_BYTES: usize = 4096;
+    let max = acc.len().min(next.len()).min(MAX_OVERLAP_BYTES);
+    let mut k = max;
+    while k > 0 {
+        if acc.is_char_boundary(acc.len() - k)
+            && next.is_char_boundary(k)
+            && acc[acc.len() - k..] == next[..k]
+        {
+            return &next[k..];
+        }
+        k -= 1;
+    }
+    next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overlap_trimmed;
+
+    #[test]
+    fn overlap_is_stripped() {
+        let acc = "fn main() {\n    let x = 1;\n    foo(x);";
+        let next = "    foo(x);\n    bar(x);\n}";
+        assert_eq!(overlap_trimmed(acc, next), "\n    bar(x);\n}");
+    }
+
+    #[test]
+    fn no_overlap_returns_whole() {
+        assert_eq!(overlap_trimmed("alpha", "beta"), "beta");
+        assert_eq!(overlap_trimmed("", "beta"), "beta");
+    }
+
+    #[test]
+    fn full_containment_returns_empty() {
+        assert_eq!(overlap_trimmed("abc def", "def"), "");
+    }
+
+    #[test]
+    fn multibyte_overlap_is_char_safe() {
+        let acc = "text 🦀🦀";
+        let next = "🦀🦀 more";
+        assert_eq!(overlap_trimmed(acc, next), " more");
     }
 }
