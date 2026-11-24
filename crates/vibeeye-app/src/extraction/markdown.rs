@@ -10,7 +10,15 @@ use crate::{Error, Result};
 /// Handles headings, paragraphs, links, lists, tables, code blocks,
 /// blockquotes and inline emphasis.
 pub fn html_to_markdown(html: &str) -> Result<String> {
-    let result = html_to_markdown_rs::convert(html, None)
+    // Disable the converter's metadata pass: by default it prepends a YAML
+    // frontmatter block (meta-description/title/etc.) to the content, which
+    // leaks into stored pages and becomes junk search chunks. Page metadata
+    // is extracted separately (extraction::dom), not from the markdown.
+    let options = html_to_markdown_rs::options::ConversionOptions {
+        extract_metadata: false,
+        ..Default::default()
+    };
+    let result = html_to_markdown_rs::convert(html, options)
         .map_err(|e| Error::Extraction(format!("markdown conversion: {e}")))?;
 
     Ok(result.content.unwrap_or_default())
@@ -49,5 +57,21 @@ mod tests {
         let md = html_to_markdown(html).unwrap();
         assert!(md.contains("```"));
         assert!(md.contains("fn main()"));
+    }
+
+    #[test]
+    fn test_no_yaml_frontmatter() {
+        // A full document with head metadata must not gain a YAML frontmatter
+        // block — that leaked into stored content and produced junk chunks.
+        let html = r##"<html><head><title>WebGPU - The Servo Book</title>
+            <meta name="description" content="WebGPU docs">
+            <meta name="theme-color" content="#ffffff"></head>
+            <body><h1>WebGPU</h1><p>Real content here.</p></body></html>"##;
+        let md = html_to_markdown(html).unwrap();
+        assert!(!md.contains("---"), "no frontmatter delimiters: {md}");
+        assert!(!md.contains("meta-description"), "no meta keys: {md}");
+        assert!(!md.contains("meta-theme-color"), "no meta keys: {md}");
+        assert!(md.contains("# WebGPU"), "body content preserved: {md}");
+        assert!(md.contains("Real content here."), "body content preserved: {md}");
     }
 }
