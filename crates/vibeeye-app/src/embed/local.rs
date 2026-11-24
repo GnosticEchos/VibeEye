@@ -66,7 +66,29 @@ impl LocalProvider {
                 let max_length = self.max_length;
                 // from_hf downloads (cached) + mmap-loads weights: blocking.
                 let model = tokio::task::spawn_blocking(move || {
-                    BertTextEmbedding::from_hf(&model_id, &Device::Cpu, DType::F32, max_length)
+                    match BertTextEmbedding::from_hf(&model_id, &Device::Cpu, DType::F32, max_length) {
+                        Ok(m) => Ok(m),
+                        Err(e) => {
+                            // bert-text only supports absolute position embeddings.
+                            // ALiBi models (jina-v2/v3) lack a learned position table
+                            // and fail with a cryptic tensor error — translate it.
+                            let msg = e.to_string();
+                            if msg.contains("position_embeddings")
+                                && let Some(pos) = cached_position_type(&model_id)
+                                && !pos.eq_ignore_ascii_case("absolute")
+                            {
+                                Err(anyhow!(
+                                    "model '{model_id}' uses '{pos}' position embeddings, which the \
+                                     fastembed bert-text backend does not support (absolute only). \
+                                     Use an absolute-position BERT model such as BAAI/bge-base-en-v1.5 \
+                                     (768-d) or BAAI/bge-small-en-v1.5 (384-d), or serve this model \
+                                     over an OpenAI-compatible endpoint (provider = \"openai-compatible\")."
+                                ))
+                            } else {
+                                Err(anyhow!("loading model weights: {msg}"))
+                            }
+                        }
+                    }
                 })
                 .await
                 .context("fastembed model load task panicked")?
@@ -104,6 +126,26 @@ impl LocalProvider {
         let mut batch = self.embed_batch(&[input]).await?;
         batch.pop().ok_or_else(|| anyhow!("empty embedding response"))
     }
+}
+
+/// Read `position_embedding_type` from a model's cached config.json, if present.
+///
+/// fastembed caches HF repos as `<cache>/models--<owner>--<name>/snapshots/<rev>/`.
+/// Used to translate ALiBi load failures into actionable guidance.
+fn cached_position_type(model_id: &str) -> Option<String> {
+    let cache = std::path::PathBuf::from(fastembed::get_cache_dir());
+    let repo_dir = cache.join(format!("models--{}", model_id.replace('/', "--")));
+    let snapshots = repo_dir.join("snapshots");
+    for entry in std::fs::read_dir(snapshots).ok()?.flatten() {
+        let cfg_path = entry.path().join("config.json");
+        if let Ok(bytes) = std::fs::read(&cfg_path)
+            && let Ok(cfg) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && let Some(pos) = cfg.get("position_embedding_type").and_then(|v| v.as_str())
+        {
+            return Some(pos.to_string());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
