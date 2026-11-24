@@ -113,6 +113,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                         .collect();
                     layer1 = Some(CrawlResult {
                         url: url.clone(),
+                        requested_url: url.clone(),
                         depth: 0,
                         content: String::new(),
                         format: format_name(&opts.format),
@@ -218,6 +219,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                 Err(reason) => {
                     errors += 1;
                     CrawlResult {
+                        requested_url: url.clone(),
                         url,
                         depth: 0,
                         content: String::new(),

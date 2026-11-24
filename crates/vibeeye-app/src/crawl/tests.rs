@@ -249,6 +249,7 @@ async fn test_write_to_directory_creates_files() {
     let results = vec![
         CrawlResult {
             url: "https://example.com/".to_string(),
+            requested_url: String::new(),
             depth: 0,
             content: "page 1 content".to_string(),
             format: "md".to_string(),
@@ -266,6 +267,7 @@ async fn test_write_to_directory_creates_files() {
         },
         CrawlResult {
             url: "https://example.com/page2".to_string(),
+            requested_url: String::new(),
             depth: 1,
             content: "page 2 content".to_string(),
             format: "md".to_string(),

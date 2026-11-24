@@ -14,6 +14,11 @@ use vibeeye_core::ContentFormat;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CrawlResult {
     pub url: String,
+    /// The URL as requested, before any redirect. When it differs from `url`
+    /// (the canonical/loaded URL), the old-URL record is a redirect ghost that
+    /// the sink should remove. Empty for batch/error results (no ghost cleanup).
+    #[serde(default)]
+    pub requested_url: String,
     pub depth: u32,
     pub content: String,
     pub format: String,
@@ -48,6 +53,7 @@ impl CrawlResult {
     pub fn failed(url: &str, depth: u32, format: &ContentFormat, error: &str) -> Self {
         Self {
             url: url.to_string(),
+            requested_url: String::new(),
             depth,
             content: String::new(),
             format: format.as_str().to_string(),
@@ -79,6 +85,7 @@ impl CrawlResult {
     ) -> Self {
         Self {
             url: capture.url.clone(),
+            requested_url: String::new(),
             depth,
             content: String::new(),
             format: format.as_str().to_string(),
@@ -302,6 +309,7 @@ mod tests {
     fn make_result(url: &str, content: &str) -> CrawlResult {
         CrawlResult {
             url: url.to_string(),
+            requested_url: String::new(),
             depth: 0,
             content: content.to_string(),
             format: "markdown".to_string(),

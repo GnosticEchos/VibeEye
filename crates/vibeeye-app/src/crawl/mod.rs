@@ -263,6 +263,7 @@ async fn crawl_one_page(
                     let links_found = links.len();
                     return CrawlResult {
                         url: meta.final_url.clone(),
+                        requested_url: url.to_string(),
                         depth,
                         content: String::new(),
                         format: format_name(&opts.format),
@@ -293,6 +294,7 @@ async fn crawl_one_page(
     if let Err(reason) = validator.validate(&capture) {
         return CrawlResult {
             url: url.to_string(),
+            requested_url: url.to_string(),
             depth,
             content: String::new(),
             format: format_name(&opts.format),

@@ -99,6 +99,31 @@ impl SurrealOutput {
         map.extend(unchanged_ids);
         Ok((map, skipped))
     }
+
+    /// Remove redirect ghosts: when a requested URL resolved to a different
+    /// canonical URL, any stale page record under the *requested* URL is
+    /// deleted (its chunks cascade, its edges are removed). Skips ghosts that
+    /// are themselves a canonical result in this batch (still live) and
+    /// best-effort URLs with no stored record.
+    async fn cleanup_redirect_ghosts(&self, results: &[CrawlResult]) -> Result<()> {
+        let batch_urls: std::collections::HashSet<&str> =
+            results.iter().map(|r| r.url.as_str()).collect();
+        let mut ghosts: Vec<&str> = Vec::new();
+        for r in results {
+            if !r.requested_url.is_empty()
+                && r.requested_url != r.url
+                && !batch_urls.contains(r.requested_url.as_str())
+                && !ghosts.contains(&r.requested_url.as_str())
+            {
+                ghosts.push(&r.requested_url);
+            }
+        }
+        for ghost in ghosts {
+            self.client.delete_page(&self.group, ghost).await?;
+            tracing::debug!(%ghost, "removed redirect ghost page");
+        }
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
@@ -111,6 +136,12 @@ impl crate::output::CrawlOutput for SurrealOutput {
         // Only the embeddings path consumes the skip set.
         #[cfg(not(feature = "embeddings"))]
         let _ = &layer2_skipped;
+
+        // Remove redirect ghosts before persisting links/observability so the
+        // stale old-URL records (and their edges) don't linger.
+        self.cleanup_redirect_ghosts(results)
+            .await
+            .map_err(|e| crate::Error::Database(format!("redirect ghost cleanup failed: {e}")))?;
 
         let job_id = self.job_id.lock().await.clone();
 
@@ -259,6 +290,7 @@ mod tests {
     fn result(url: &str, links: Vec<String>, error: Option<String>) -> CrawlResult {
         CrawlResult {
             url: url.to_string(),
+            requested_url: String::new(),
             depth: 0,
             content: format!("content of {url}"),
             format: "markdown".to_string(),
@@ -395,6 +427,72 @@ mod tests {
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0]["from_url"], "https://example.com/a");
         assert_eq!(edges[0]["to_url"], "https://example.com/b");
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_redirect_ghost_cleanup() -> anyhow::Result<()> {
+        let client = DbClient::connect_mem().await?;
+        client
+            .use_ns_db("test", &crate::db::unique_test_db())
+            .await?;
+        client.bootstrap().await?;
+        let output = SurrealOutput::new(client.clone(), "https://example.com", Some("g"));
+
+        async fn page_exists(client: &DbClient, url: &str) -> anyhow::Result<bool> {
+            let mut resp = client
+                .query("SELECT url FROM ONLY page:['g', $url]")
+                .bind(("url", url.to_string()))
+                .await?;
+            let row: Option<serde_json::Value> = resp.take(0)?;
+            Ok(row.is_some())
+        }
+
+        // Seed a page under the old URL, with an inbound edge from /src.
+        output
+            .emit_results(&[result("https://example.com/old", vec![], None)])
+            .await?;
+        output
+            .emit_results(&[result(
+                "https://example.com/src",
+                vec!["https://example.com/old".to_string()],
+                None,
+            )])
+            .await?;
+        assert!(page_exists(&client, "https://example.com/old").await?);
+
+        // The old URL now redirects to /new: the stale /old record (and its
+        // edge) must be removed; /new is stored.
+        let mut r = result("https://example.com/new", vec![], None);
+        r.requested_url = "https://example.com/old".to_string();
+        output.emit_results(&[r]).await?;
+        assert!(
+            !page_exists(&client, "https://example.com/old").await?,
+            "redirect ghost must be deleted"
+        );
+        assert!(page_exists(&client, "https://example.com/new").await?);
+        let mut resp = client
+            .query("SELECT count() FROM discovered WHERE out = page:['g', 'https://example.com/old'] GROUP ALL")
+            .await?;
+        let cnt: Vec<serde_json::Value> = resp.take(0)?;
+        assert_eq!(
+            cnt.first().and_then(|v| v["count"].as_u64()).unwrap_or(0),
+            0,
+            "ghost edges must be deleted"
+        );
+
+        // Guard: a requested URL that is itself a canonical result in the same
+        // batch is still live — it must NOT be deleted.
+        let mut a = result("https://example.com/a", vec![], None);
+        a.requested_url = "https://example.com/b".to_string(); // a is canonical for b
+        let b = result("https://example.com/b", vec![], None); // b requested directly
+        output.emit_results(&[a, b]).await?;
+        assert!(
+            page_exists(&client, "https://example.com/b").await?,
+            "same-batch canonical URL must survive"
+        );
+        assert!(page_exists(&client, "https://example.com/a").await?);
 
         Ok(())
     }

@@ -60,7 +60,7 @@ pub(super) fn error_result(
 }
 
 pub(crate) fn extract_and_build(
-    _url: &str,
+    url: &str,
     depth: u32,
     capture: PageCapture,
     format: ContentFormat,
@@ -73,6 +73,7 @@ pub(crate) fn extract_and_build(
     match extraction::extract(&capture.html, format) {
         Ok(content) => CrawlResult {
             url: capture.url.clone(),
+            requested_url: url.to_string(),
             depth,
             // Layer-2 skip identity: hash the deterministic extracted
             // content, not the rendered DOM (outerHTML varies across loads).
@@ -90,14 +91,18 @@ pub(crate) fn extract_and_build(
             last_modified: capture.last_modified.clone(),
             unchanged: false,
         },
-        Err(e) => CrawlResult::from_failed_capture(
-            &capture,
-            depth,
-            &format,
-            meta,
-            links_found,
-            &e.to_string(),
-        ),
+        Err(e) => {
+            let mut r = CrawlResult::from_failed_capture(
+                &capture,
+                depth,
+                &format,
+                meta,
+                links_found,
+                &e.to_string(),
+            );
+            r.requested_url = url.to_string();
+            r
+        }
     }
 }
 

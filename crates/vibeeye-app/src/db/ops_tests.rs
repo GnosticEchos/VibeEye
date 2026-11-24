@@ -202,6 +202,7 @@ async fn test_reset_group_clears_observability_tables() -> Result<()> {
     let job = db.begin_crawl_job("blog", "https://a.com").await?;
     let results = vec![crate::output::CrawlResult {
         url: "https://a.com/x".to_string(),
+        requested_url: String::new(),
         depth: 0,
         content: "content here".to_string(),
         format: "markdown".to_string(),

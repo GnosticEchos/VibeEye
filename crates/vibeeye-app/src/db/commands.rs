@@ -138,6 +138,21 @@ impl DbClient {
         Ok(())
     }
 
+    /// Delete a page record and everything attached to it. Used to remove
+    /// redirect ghosts (a stale old-URL record left behind when a page now
+    /// resolves to a different canonical URL). Chunks cascade via the
+    /// `REFERENCE ON DELETE CASCADE` on `chunk.page`; `discovered` has no
+    /// reference clause, so its edges are removed explicitly first.
+    pub async fn delete_page(&self, group: &str, url: &str) -> Result<()> {
+        let id = super::ids::page_id(group, url);
+        let response = self
+            .query("DELETE discovered WHERE in = $id OR out = $id; DELETE $id;")
+            .bind(("id", id))
+            .await?;
+        response.check()?;
+        Ok(())
+    }
+
     /// Record attempted URLs (success and failure) in `crawl_url`.
     /// Every attempted URL gets a durable record with diagnostics.
     pub async fn upsert_crawl_urls(
