@@ -72,6 +72,9 @@ mod tests {
         assert!(!md.contains("meta-description"), "no meta keys: {md}");
         assert!(!md.contains("meta-theme-color"), "no meta keys: {md}");
         assert!(md.contains("# WebGPU"), "body content preserved: {md}");
-        assert!(md.contains("Real content here."), "body content preserved: {md}");
+        assert!(
+            md.contains("Real content here."),
+            "body content preserved: {md}"
+        );
     }
 }
