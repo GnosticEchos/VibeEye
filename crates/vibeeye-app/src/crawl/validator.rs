@@ -15,6 +15,9 @@ pub struct PageValidator {
     pub min_content_length: usize,
     /// Reject pages with `<meta name="robots" content="noindex">`.
     pub check_robots_noindex: bool,
+    /// Reject short anti-bot interstitials (Netlify/Cloudflare challenge pages
+    /// served with HTTP 200).
+    pub check_bot_challenge: bool,
 }
 
 impl Default for PageValidator {
@@ -31,6 +34,7 @@ impl Default for PageValidator {
             ],
             min_content_length: 50,
             check_robots_noindex: true,
+            check_bot_challenge: true,
         }
     }
 }
@@ -47,6 +51,9 @@ impl PageValidator {
         }
         self.check_content_length(capture.html.len())?;
         self.check_robots_noindex(&capture.html)?;
+        if self.check_bot_challenge {
+            check_bot_challenge(&capture.html)?;
+        }
         Ok(())
     }
 
@@ -105,6 +112,37 @@ impl PageValidator {
         }
         Ok(())
     }
+}
+
+/// Anti-bot interstitial signatures (Netlify, Cloudflare, generic captcha).
+/// These pages arrive with HTTP 200 and a benign title, so title-based
+/// soft-404 checks miss them.
+const BOT_CHALLENGE_SIGNATURES: &[&str] = &[
+    "verifying your connection",
+    "security by netlify",
+    "checking your browser before accessing",
+    "enable javascript and cookies to continue",
+    "ddos protection by cloudflare",
+    "attention required! | cloudflare",
+    "please complete the security check",
+    "verify you are human",
+];
+
+/// Challenge bodies are tiny; the length guard keeps legitimate articles
+/// *about* these services from being rejected.
+const BOT_CHALLENGE_MAX_HTML: usize = 8000;
+
+fn check_bot_challenge(html: &str) -> Result<(), String> {
+    if html.len() > BOT_CHALLENGE_MAX_HTML {
+        return Ok(());
+    }
+    let lower = html.to_lowercase();
+    for sig in BOT_CHALLENGE_SIGNATURES {
+        if lower.contains(sig) {
+            return Err(format!("bot challenge page ({sig})"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -183,6 +221,50 @@ mod tests {
             Some(200),
         );
         assert_eq!(v.validate(&cap), Err("robots noindex".to_string()));
+    }
+
+    #[test]
+    fn test_rejects_netlify_challenge() {
+        let v = PageValidator::default();
+        let cap = make_capture(
+            "tauri.app",
+            "<html><body><h1>tauri.app</h1><p>We are verifying your connection. This will only take a few seconds...</p><p>Security by Netlify</p></body></html>",
+            Some(200),
+        );
+        assert!(v.validate(&cap).unwrap_err().starts_with("bot challenge"));
+    }
+
+    #[test]
+    fn test_rejects_cloudflare_challenge() {
+        let v = PageValidator::default();
+        let cap = make_capture(
+            "Just a moment...",
+            "<html><body>Checking your browser before accessing example.com. Enable JavaScript and cookies to continue.</body></html>",
+            Some(200),
+        );
+        assert!(v.validate(&cap).unwrap_err().starts_with("bot challenge"));
+    }
+
+    #[test]
+    fn test_long_article_about_challenges_passes() {
+        let v = PageValidator::default();
+        let body = format!(
+            "<html><body>{}<p>Cloudflare shows \"Enable JavaScript and cookies to continue\" on challenge pages.</p></body></html>",
+            "<p>Real documentation content.</p>".repeat(400)
+        );
+        let cap = make_capture("Bot protection explained", &body, Some(200));
+        assert!(v.validate(&cap).is_ok());
+    }
+
+    #[test]
+    fn test_bot_challenge_check_can_be_disabled() {
+        let v = PageValidator { check_bot_challenge: false, ..Default::default() };
+        let cap = make_capture(
+            "tauri.app",
+            "<html><body>We are verifying your connection. Security by Netlify. Padding to reach the minimum length.</body></html>",
+            Some(200),
+        );
+        assert!(v.validate(&cap).is_ok());
     }
 
     #[test]

@@ -29,7 +29,19 @@ pub(super) async fn build_queue(
 
     if opts.use_sitemap {
         // Fetch sitemap from the seed URL path (e.g., https://example.com/docs → https://example.com/docs/sitemap.xml)
+        let base = Url::parse(&opts.url).ok();
+        let mut cross_origin = 0usize;
         for url in sitemap::fetch_sitemap(seed_url).await {
+            // Sitemap indexes can point at other hosts (tauri.app's index
+            // lists v2.tauri.app). Respect the same-origin contract here too.
+            if opts.same_origin
+                && base
+                    .as_ref()
+                    .is_some_and(|b| !is_same_origin(&url, b))
+            {
+                cross_origin += 1;
+                continue;
+            }
             let normalized = normalize_url(&url);
             if !visited.contains(&normalized)
                 && opts.max_pages.is_none_or(|max| visited.len() < max)
@@ -37,6 +49,12 @@ pub(super) async fn build_queue(
                 visited.insert(normalized.clone());
                 queue.push_back((normalized, 0));
             }
+        }
+        if cross_origin > 0 {
+            tracing::info!(
+                cross_origin,
+                "sitemap entries skipped: cross-origin (same_origin = true)"
+            );
         }
     }
 
