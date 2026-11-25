@@ -17,9 +17,12 @@ pub(crate) enum BodyKind {
     Render,
     /// Use the fetched body verbatim — no browser navigation needed.
     Verbatim,
-    /// Not page content (stylesheets, scripts, media, binaries): do not
-    /// render or persist. Document/archive assets route to the xberg
-    /// pipeline in a later step; until then they are skipped with a log.
+    /// Extract text from a binary document/archive via xberg (PDF, Office,
+    /// spreadsheets, zip/tar, …). Requires the `xberg-extract` feature;
+    /// without it these are skipped.
+    Extract,
+    /// Not page content (stylesheets, scripts, media, images, fonts): do not
+    /// render or persist.
     Skip,
 }
 
@@ -50,8 +53,9 @@ const SKIP_TYPES: &[&str] = &[
     "video/",
 ];
 
-/// Binary document/archive types — future xberg asset candidates.
-const ASSET_TYPES: &[&str] = &[
+/// Binary document/archive types routed to the xberg extraction pipeline.
+/// Prefix matches cover the OOXML family (`…officedocument.*`).
+const EXTRACT_TYPES: &[&str] = &[
     "application/pdf",
     "application/zip",
     "application/gzip",
@@ -62,6 +66,8 @@ const ASSET_TYPES: &[&str] = &[
     "application/vnd.ms-excel",
     "application/vnd.ms-powerpoint",
     "application/epub+zip",
+    "application/vnd.oasis.opendocument",
+    "application/rtf",
 ];
 
 /// MIME essence: the part before `;` (parameters like `charset=utf-8`),
@@ -85,11 +91,11 @@ pub(crate) fn classify(content_type: Option<&str>, body: &str) -> BodyKind {
     {
         return BodyKind::Skip;
     }
-    if ASSET_TYPES
+    if EXTRACT_TYPES
         .iter()
         .any(|t| mime.eq_ignore_ascii_case(t) || mime.starts_with(t))
     {
-        return BodyKind::Skip;
+        return BodyKind::Extract;
     }
     if VERBATIM_TYPES.iter().any(|t| mime.eq_ignore_ascii_case(t)) && !looks_like_html(body) {
         BodyKind::Verbatim
@@ -124,8 +130,9 @@ pub(crate) fn route_sniffed(group: &str, label: &str, score: f32) -> BodyKind {
                 BodyKind::Verbatim
             }
         }
-        // document/archive → xberg asset pipeline (later step); everything
-        // else (image, font, executable, inode, unknown, …) is not content.
+        // document/archive → xberg extraction; everything else (image, font,
+        // executable, inode, unknown, …) is not page content.
+        "document" | "archive" => BodyKind::Extract,
         _ => BodyKind::Skip,
     }
 }
@@ -244,11 +251,26 @@ mod tests {
             "audio/mpeg",
             "video/mp4",
             "application/wasm",
-            "application/pdf",
-            "application/zip",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         ] {
             assert_eq!(classify(Some(ct), "bytes"), BodyKind::Skip, "{ct}");
+        }
+    }
+
+    #[test]
+    fn document_and_archive_types_extract() {
+        for ct in [
+            "application/pdf",
+            "application/zip",
+            "application/gzip",
+            "application/x-tar",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/msword",
+            "application/vnd.ms-excel",
+            "application/epub+zip",
+            "application/vnd.oasis.opendocument.text",
+        ] {
+            assert_eq!(classify(Some(ct), ""), BodyKind::Extract, "{ct}");
         }
     }
 
@@ -267,8 +289,8 @@ mod tests {
         assert_eq!(route_sniffed("code", "python", 0.95), Verbatim);
         assert_eq!(route_sniffed("code", "css", 0.99), Skip);
         assert_eq!(route_sniffed("code", "javascript", 0.99), Skip);
-        assert_eq!(route_sniffed("document", "pdf", 0.99), Skip);
-        assert_eq!(route_sniffed("archive", "zip", 0.99), Skip);
+        assert_eq!(route_sniffed("document", "pdf", 0.99), Extract);
+        assert_eq!(route_sniffed("archive", "zip", 0.99), Extract);
         assert_eq!(route_sniffed("executable", "elf", 0.99), Skip);
         assert_eq!(route_sniffed("unknown", "txt", 0.99), Skip);
         // Low confidence never routes to content.

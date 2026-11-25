@@ -1,7 +1,7 @@
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **VibeEye** (1746 symbols, 3496 relationships, 149 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **VibeEye** (2423 symbols, 4812 relationships, 205 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > Index stale? Run `node .gitnexus/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze` (npm 11 crash → `npm i -g gitnexus`; #1939).
 
@@ -42,3 +42,7 @@ This project is indexed by GitNexus as **VibeEye** (1746 symbols, 3496 relations
 | Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
 
 <!-- gitnexus:end -->
+
+## Workflow Rules
+
+- **MUST re-index GitNexus after every commit.** Run `gitnexus analyze` (or `node .gitnexus/run.cjs analyze`) from the project root once the commit lands, then verify with `gitnexus status` showing "up-to-date" at the new commit. Stale indexes make impact/detect_changes results unreliable.

@@ -68,6 +68,9 @@ spider = { workspace = true, optional = true }
 fastembed = { workspace = true, optional = true }
 candle-core = { workspace = true, optional = true }
 
+# Optional: document/asset extraction via xberg Rust core (Step 4b)
+xberg = { workspace = true, optional = true }
+
 [features]
 default = []
 servo = ["dep:servo", "dep:content-security-policy"]
@@ -79,6 +82,9 @@ spider-crawl = ["dep:spider", "servo"]
 # In-process CPU embedding inference (fastembed bert-text, Candle-backed).
 # Opt-in; the HTTP endpoint provider remains the default.
 fastembed-embed = ["embeddings", "dep:fastembed", "dep:candle-core"]
+# Document/asset extraction via the xberg Rust core (Step 4b). Opt-in; without
+# it, document/archive bodies are skipped as before.
+xberg-extract = ["dep:xberg"]
 
 [dev-dependencies]
 mockall = { workspace = true }

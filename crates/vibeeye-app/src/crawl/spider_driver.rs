@@ -89,10 +89,13 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         };
 
         // Same content policy as the Servo path: never persist stylesheets,
-        // scripts, media, or binaries as pages.
-        if crate::tools::content_type::classify(capture.content_type.as_deref(), &capture.html)
-            == crate::tools::content_type::BodyKind::Skip
-        {
+        // scripts, media, or binaries as pages. Document/archive (Extract)
+        // bodies need raw bytes + xberg, which the HTTP-first spider driver
+        // does not carry — skip them here (the Servo/BFS engine extracts them).
+        if matches!(
+            crate::tools::content_type::classify(capture.content_type.as_deref(), &capture.html),
+            crate::tools::content_type::BodyKind::Skip | crate::tools::content_type::BodyKind::Extract
+        ) {
             tracing::debug!(%url, ct = ?capture.content_type, "spider: skipped non-content type");
             errors += 1;
             results.push(CrawlResult::failed(
@@ -178,6 +181,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                             final_url: url.clone(),
                             status,
                             static_html: Some(capture.html.clone()),
+                            body_bytes: None,
                             etag: capture.etag.clone(),
                             last_modified: capture.last_modified.clone(),
                             content_type: capture.content_type.clone(),

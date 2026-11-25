@@ -54,6 +54,8 @@ embeddings = ["surrealdb", "vibeeye-app/embeddings", "dep:dotenvy"]
 spider-crawl = ["vibeeye-app/spider-crawl"]
 # In-process CPU embedding inference (provider = "fastembed" in config).
 fastembed-embed = ["embeddings", "vibeeye-app/fastembed-embed"]
+# Document/asset extraction (PDF/Office/archives) via xberg Rust core.
+xberg-extract = ["vibeeye-app/xberg-extract"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

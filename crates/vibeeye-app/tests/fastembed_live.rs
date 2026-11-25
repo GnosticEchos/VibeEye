@@ -39,7 +39,9 @@ async fn fastembed_local_inference() -> anyhow::Result<()> {
     }
 
     // Query embedding (bge instruction prefix applied) is also 384-d.
-    let q = provider.embed_single("which planet is known as the red planet").await?;
+    let q = provider
+        .embed_single("which planet is known as the red planet")
+        .await?;
     assert_eq!(q.len(), 384);
 
     // Cosine similarity: the Mars passage must score clearly higher than an

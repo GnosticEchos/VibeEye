@@ -47,6 +47,20 @@ fastembed = { version = "7.8", default-features = false, features = ["bert-text"
 # candle-core types (Device/DType) for fastembed's from_hf; version-matched.
 candle-core = "0.11"
 
+# Document/asset extraction (Step 4b, feature-gated `xberg-extract`). Rust core
+# only — NOT the surrealdb-xberg Python package. Minimal format features; no
+# OCR/ONNX/LLM (those pull ort/candle/liter-llm). Text-based PDFs + Office +
+# spreadsheets + archives + HTML/XML extract without any ML runtime.
+xberg = { version = "1.5", default-features = false, features = [
+    "tokio-runtime",
+    "pdf",
+    "office",
+    "excel",
+    "archives",
+    "html",
+    "xml",
+] }
+
 # MCP SDK (official): dual-protocol (2025-xx initialize + 2026-07-28
 # per-request _meta) with auto-negotiation. Replaces rust-mcp-sdk 2.0, which
 # is 2026-07-28-only and cannot handshake with 2025-era clients.

@@ -35,6 +35,9 @@ pub(crate) struct UrlMetadata {
     pub final_url: String,
     pub status: u16,
     pub static_html: Option<String>,
+    /// Raw body bytes, retained for binary documents (xberg extraction) and
+    /// for sniffing bodies that are not valid UTF-8. None for text/HTML.
+    pub body_bytes: Option<Vec<u8>>,
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub content_type: Option<String>,
@@ -87,9 +90,24 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
     let final_url = response.url().to_string();
-    let static_html = match response.content_length() {
-        Some(len) if len > MAX_PROBE_BODY => None,
-        _ => response.text().await.ok(),
+    // Binary documents need raw bytes (xberg); ambiguous headers need bytes
+    // for sniffing. Everything else decodes to text (charset-aware).
+    let kind = classify(content_type.as_deref(), "");
+    let want_bytes = kind == BodyKind::Extract
+        || crate::tools::content_type::needs_sniff(content_type.as_deref());
+    let over_cap = matches!(response.content_length(), Some(len) if len > MAX_PROBE_BODY);
+    let (static_html, body_bytes) = if over_cap {
+        (None, None)
+    } else if want_bytes {
+        match response.bytes().await.ok() {
+            Some(b) => {
+                let v = b.to_vec();
+                (String::from_utf8(v.clone()).ok(), Some(v))
+            }
+            None => (None, None),
+        }
+    } else {
+        (response.text().await.ok(), None)
     };
     // Preserve the caller's URL string when nothing actually changed
     // (Url::parse normalizes "https://example.com" to ".../").
@@ -103,6 +121,7 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
         },
         status,
         static_html,
+        body_bytes,
         etag,
         last_modified,
         content_type,
@@ -189,42 +208,89 @@ pub(crate) async fn capture_page_with_metadata(
     // Authoritative status from the HTTP layer; None when the probe failed.
     let http_status = metadata.as_ref().map(|m| m.status);
     let content_type = metadata.as_ref().and_then(|m| m.content_type.clone());
+    let body_bytes = metadata.as_ref().and_then(|m| m.body_bytes.clone());
 
     // Header-based routing first: known non-content types (CSS/JS/media/
     // binaries) are skipped without rendering or persisting.
     let mut content_type = content_type;
-    if let Some(body) = metadata.as_ref().and_then(|m| m.static_html.as_deref()) {
-        match classify(content_type.as_deref(), body) {
-            BodyKind::Skip => {
-                return Err(Error::Extraction(format!(
-                    "skipped non-content type ({})",
-                    content_type.as_deref().unwrap_or("unknown")
-                )));
-            }
-            BodyKind::Render
-                if crate::tools::content_type::needs_sniff(content_type.as_deref()) =>
-            {
-                // Absent/generic header: let Magika classify the bytes.
-                if let Some(s) = crate::tools::sniff::sniff(body.as_bytes()).await {
-                    let kind =
-                        crate::tools::content_type::route_sniffed(&s.group, &s.label, s.score);
-                    tracing::debug!(
-                        group = %s.group, label = %s.label, score = s.score, ?kind,
-                        "magika sniff routed ambiguous content"
-                    );
-                    match kind {
-                        BodyKind::Skip => {
-                            return Err(Error::Extraction(format!(
-                                "skipped non-content body (magika: {}/{})",
-                                s.group, s.label
-                            )));
-                        }
-                        BodyKind::Verbatim => content_type = Some(s.mime_type),
-                        BodyKind::Render => {}
-                    }
+    let probe_body = metadata
+        .as_ref()
+        .and_then(|m| m.static_html.as_deref())
+        .unwrap_or("");
+    if classify(content_type.as_deref(), probe_body) == BodyKind::Skip {
+        return Err(Error::Extraction(format!(
+            "skipped non-content type ({})",
+            content_type.as_deref().unwrap_or("unknown")
+        )));
+    }
+    // Absent/generic header: let Magika classify the raw bytes (works for
+    // binary bodies too, where the UTF-8 text decode is None).
+    if crate::tools::content_type::needs_sniff(content_type.as_deref()) {
+        let sniff_bytes = body_bytes.as_deref().or_else(|| {
+            metadata
+                .as_ref()
+                .and_then(|m| m.static_html.as_deref())
+                .map(str::as_bytes)
+        });
+        if let Some(bytes) = sniff_bytes
+            && let Some(s) = crate::tools::sniff::sniff(bytes).await
+        {
+            let kind = crate::tools::content_type::route_sniffed(&s.group, &s.label, s.score);
+            tracing::debug!(
+                group = %s.group, label = %s.label, score = s.score, ?kind,
+                "magika sniff routed ambiguous content"
+            );
+            match kind {
+                BodyKind::Skip => {
+                    return Err(Error::Extraction(format!(
+                        "skipped non-content body (magika: {}/{})",
+                        s.group, s.label
+                    )));
                 }
+                BodyKind::Verbatim | BodyKind::Extract => content_type = Some(s.mime_type),
+                BodyKind::Render => {}
             }
-            _ => {}
+        }
+    }
+
+    // Document/archive extraction (Step 4b): xberg reads the probe body bytes
+    // and returns text that flows through the normal Markdown page pipeline.
+    if classify(content_type.as_deref(), "") == BodyKind::Extract {
+        #[cfg(feature = "xberg-extract")]
+        {
+            if let Some(status) = http_status
+                && status >= 400
+            {
+                return Err(Error::Navigation(format!("HTTP {status}")));
+            }
+            let Some(bytes) = body_bytes else {
+                return Err(Error::Extraction(
+                    "no body bytes available for document extraction".into(),
+                ));
+            };
+            let mime = content_type.as_deref().unwrap_or("application/octet-stream");
+            let asset = crate::tools::asset::extract_asset(bytes, mime, &resolved_url).await?;
+            let hash = content_hash(&asset.content);
+            return Ok(PageCapture {
+                url: resolved_url,
+                html: asset.content,
+                title: asset.title,
+                http_status,
+                local_storage: None,
+                etag,
+                last_modified,
+                content_hash: Some(hash),
+                // Present as Markdown so downstream chunk/embed treats it as
+                // a complete text document, not HTML to distill.
+                content_type: Some("text/markdown".to_string()),
+            });
+        }
+        #[cfg(not(feature = "xberg-extract"))]
+        {
+            return Err(Error::Extraction(format!(
+                "skipped document type ({}); build with --features xberg-extract",
+                content_type.as_deref().unwrap_or("unknown")
+            )));
         }
     }
 

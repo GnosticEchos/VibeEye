@@ -124,7 +124,9 @@ impl LocalProvider {
             None => text.to_string(),
         };
         let mut batch = self.embed_batch(&[input]).await?;
-        batch.pop().ok_or_else(|| anyhow!("empty embedding response"))
+        batch
+            .pop()
+            .ok_or_else(|| anyhow!("empty embedding response"))
     }
 }
 

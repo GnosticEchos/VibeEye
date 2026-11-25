@@ -13,6 +13,9 @@ pub mod snapshot;
 #[cfg(feature = "servo")]
 pub(crate) mod sniff;
 
+#[cfg(feature = "xberg-extract")]
+pub(crate) mod asset;
+
 #[cfg(all(test, feature = "servo"))]
 mod tests;
 
