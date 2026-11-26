@@ -23,6 +23,13 @@
 //! format = "html"
 //! sitemap = true
 //! ```
+//!
+//! # Storage locations (environment overrides)
+//! - `VIBEYE_SERVO_DATA_DIR` — Servo profile/IndexedDB/CacheStorage dir.
+//!   Default: `~/.local/share/vibe-eye/servo` (disposable; `temporary_storage`).
+//! - `FASTEMBED_CACHE_DIR` — fastembed model-weight cache (honored by the
+//!   fastembed crate). Default: `./.fastembed_cache` relative to the CWD.
+//! - `VIBEYE_MAGIKA=off` — disable content sniffing.
 
 use crate::Result;
 use serde::Deserialize;

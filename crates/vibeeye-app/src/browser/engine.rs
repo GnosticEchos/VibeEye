@@ -219,13 +219,17 @@ fn run_engine(
     // IndexedDB/CacheStorage ("bottles/") would land in whatever directory the
     // user runs vibe-eye from. Point it at the VibeEye data dir instead;
     // temporary_storage keeps it disposable across runs (no stale site state).
-    let opts = servo::Opts {
-        config_dir: Some(
+    // Override the location with VIBEYE_SERVO_DATA_DIR.
+    let servo_data_dir = std::env::var_os("VIBEYE_SERVO_DATA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
             dirs::data_dir()
                 .unwrap_or_else(std::env::temp_dir)
                 .join("vibe-eye")
-                .join("servo"),
-        ),
+                .join("servo")
+        });
+    let opts = servo::Opts {
+        config_dir: Some(servo_data_dir),
         temporary_storage: true,
         ..Default::default()
     };

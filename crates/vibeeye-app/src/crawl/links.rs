@@ -158,6 +158,29 @@ pub fn is_same_origin(url: &str, origin_url: &Url) -> bool {
         && parsed.port_or_known_default() == origin_url.port_or_known_default()
 }
 
+/// Site scope for sitemap seeds: the seed host and any of its subdomains
+/// (www-normalized, same scheme + effective port). A sitemap is the site's
+/// own declaration of where its content lives — tauri.app's index
+/// legitimately points at v2.tauri.app — so subdomains listed there are
+/// trusted even under `same_origin = true`. Link discovery stays strict
+/// same-origin. Lookalike hosts (`eviltauri.app`) never match: the suffix
+/// must start at a dot boundary.
+pub fn is_same_site(url: &str, seed: &Url) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != seed.scheme()
+        || parsed.port_or_known_default() != seed.port_or_known_default()
+    {
+        return false;
+    }
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let base = seed.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    let base = base.strip_prefix("www.").unwrap_or(&base);
+    host == base || host.ends_with(&format!(".{base}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +228,38 @@ mod tests {
         assert!(is_same_origin("http://localhost:8000/a", &local));
         assert!(!is_same_origin("http://localhost:9000/a", &local));
         assert!(!is_same_origin("http://example.com/page", &origin));
+    }
+
+    #[test]
+    fn test_is_same_site_allows_subdomains() {
+        let root = Url::parse("https://tauri.app").unwrap();
+        // The seed host itself and any subdomain are trusted branches.
+        assert!(is_same_site("https://tauri.app/start/", &root));
+        assert!(is_same_site("https://v2.tauri.app/ja/", &root));
+        assert!(is_same_site("https://v1.tauri.app/", &root));
+        assert!(is_same_site("https://deep.sub.tauri.app/x", &root));
+        // www-normalization: www seed and apex host are the same site.
+        let www = Url::parse("https://www.tauri.app").unwrap();
+        assert!(is_same_site("https://tauri.app/x", &www));
+        assert!(is_same_site("https://v2.tauri.app/x", &www));
+    }
+
+    #[test]
+    fn test_is_same_site_rejects_unrelated_and_lookalike() {
+        let root = Url::parse("https://tauri.app").unwrap();
+        // Unrelated hosts and suffix lookalikes must not match (dot boundary).
+        assert!(!is_same_site("https://evil.com/x", &root));
+        assert!(!is_same_site("https://eviltauri.app/x", &root));
+        assert!(!is_same_site("https://tauri.app.evil.com/x", &root));
+        assert!(!is_same_site("https://nottauri.app/x", &root));
+        // Scheme and effective port still matter.
+        assert!(!is_same_site("http://tauri.app/x", &root));
+        assert!(!is_same_site("https://tauri.app:8443/x", &root));
+        // A subdomain seed does not pull in its parent or siblings.
+        let sub = Url::parse("https://v2.tauri.app").unwrap();
+        assert!(is_same_site("https://v2.tauri.app/x", &sub));
+        assert!(!is_same_site("https://tauri.app/x", &sub));
+        assert!(!is_same_site("https://v1.tauri.app/x", &sub));
     }
 
     #[test]

@@ -30,16 +30,16 @@ pub(super) async fn build_queue(
     if opts.use_sitemap {
         // Fetch sitemap from the seed URL path (e.g., https://example.com/docs → https://example.com/docs/sitemap.xml)
         let base = Url::parse(&opts.url).ok();
-        let mut cross_origin = 0usize;
+        let mut cross_site = 0usize;
         for url in sitemap::fetch_sitemap(seed_url).await {
-            // Sitemap indexes can point at other hosts (tauri.app's index
-            // lists v2.tauri.app). Respect the same-origin contract here too.
+            // A sitemap is the site's own declaration of where its content
+            // lives, so subdomains of the seed host are trusted branches
+            // (tauri.app's index points at v2.tauri.app). Unrelated hosts are
+            // still rejected under same_origin.
             if opts.same_origin
-                && base
-                    .as_ref()
-                    .is_some_and(|b| !is_same_origin(&url, b))
+                && base.as_ref().is_some_and(|b| !is_same_site(&url, b))
             {
-                cross_origin += 1;
+                cross_site += 1;
                 continue;
             }
             let normalized = normalize_url(&url);
@@ -50,10 +50,10 @@ pub(super) async fn build_queue(
                 queue.push_back((normalized, 0));
             }
         }
-        if cross_origin > 0 {
+        if cross_site > 0 {
             tracing::info!(
-                cross_origin,
-                "sitemap entries skipped: cross-origin (same_origin = true)"
+                cross_site,
+                "sitemap entries skipped: outside seed site (same_origin = true)"
             );
         }
     }

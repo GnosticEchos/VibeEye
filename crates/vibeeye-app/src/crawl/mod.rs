@@ -24,7 +24,7 @@ pub mod validator;
 
 pub use crate::output;
 pub use crate::output::{CrawlResult, build_manifest_entry, write_manifest};
-pub use links::{extract_links, extract_markdown_links, is_same_origin, normalize_url};
+pub use links::{extract_links, extract_markdown_links, is_same_origin, is_same_site, normalize_url};
 
 /// Options that drive a crawl job.
 #[derive(Debug, Clone)]
@@ -259,7 +259,7 @@ async fn crawl_one_page(
                         .as_deref()
                         .map(|h| extract_body_links(h, &page_url, meta.content_type.as_deref()))
                         .unwrap_or_default();
-                    enqueue_discovered_links(&links, depth, base_url, opts, visited, queue);
+                    enqueue_discovered_links(&links, depth, &page_url, opts, visited, queue);
                     let links_found = links.len();
                     return CrawlResult {
                         url: meta.final_url.clone(),
@@ -338,13 +338,17 @@ async fn crawl_one_page(
             raw_links
         }
     };
-    enqueue_discovered_links(&chosen, depth, base_url, opts, visited, queue);
+    // Same-origin is scoped to the page being crawled (matches the spider
+    // driver), not the fixed seed. This lets sitemap-seeded subdomain branches
+    // (e.g. v2.tauri.app from a tauri.app root) follow their own links while
+    // still blocking cross-origin hops.
+    enqueue_discovered_links(&chosen, depth, &page_url, opts, visited, queue);
 
     // Same-origin-filtered, normalized links for relation persistence.
     let links: Vec<String> = chosen
         .iter()
         .map(|l| normalize_url(l))
-        .filter(|l| !opts.same_origin || is_same_origin(l, base_url))
+        .filter(|l| !opts.same_origin || is_same_origin(l, &page_url))
         .collect();
 
     let meta = extract_structured_meta(session).await.ok();
