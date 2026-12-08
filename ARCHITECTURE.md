@@ -49,7 +49,16 @@ flowchart TB
 
 ```mermaid
 flowchart TD
-    Start([URL + CrawlOptions]) --> Navigate[BrowserSession::navigate]
+    Start([URL + CrawlOptions]) --> Probe[HTTP probe: resolve_url_metadata]
+
+    Probe --> LangGate{Language policy allows?}
+    LangGate -->|No| SkipLang[Failed result: language policy]
+    LangGate -->|Yes| Route{Body kind}
+
+    Route -->|Skip| SkipCT[Failed result: non-content type]
+    Route -->|Verbatim| Verbatim[Use probe body as-is — no browser]
+    Route -->|Extract| Xberg[xberg text extraction from probe bytes]
+    Route -->|Render| Navigate[BrowserSession::navigate]
 
     Navigate --> LoadComplete{webview.load_status == Complete}
 
@@ -70,11 +79,19 @@ flowchart TD
 
     UseDom --> ExtractContent[extraction::extract from settled HTML]
     UseRaw --> ExtractContent
+    Verbatim --> ExtractContent
+    Xberg --> ExtractContent
 
     ExtractContent --> StructuredMeta[Auto-extract JSON-LD / Open Graph]
-    StructuredMeta --> Persist[SurrealOutput::write]
+    StructuredMeta --> Validate{PageValidator}
+    Validate -->|reject| Rejected[Failed result: 4xx/5xx, soft-404,<br/>noindex, bot challenge, too short]
+    Validate -->|pass| Persist[SurrealOutput::write]
     Persist --> End([CrawlResult])
 ```
+
+The probe stage is what makes the cheap rejections possible: language policy, content-type
+routing, and freshness checks all run on the HTTP response **before** any Servo render.
+A rejected page costs one request and no browser work.
 
 ---
 
@@ -204,6 +221,9 @@ fn cli_help_tree_matches_tool_registry() { ... }
 | *(default)* | Browser tools (navigate, snapshot, extract), crawl to stdout/dir | Servo, scraper |
 | `surrealdb` | SurrealDB persistence, DB search, crawl/batch --surrealdb, import/export, MCP DB tools | surrealdb |
 | `embeddings` | Chunking, embedding, vector + hybrid search, MCP vector/hybrid tools | tokenizers, reqwest + `surrealdb` |
+| `fastembed-embed` | In-process CPU embeddings (`provider = "fastembed"`) — no embedding server | fastembed, candle-core + `embeddings` |
+| `xberg-extract` | PDF / Office / spreadsheet / archive text extraction | xberg (toolchain 1.99+) |
+| `spider-crawl` | `--engine spider` HTTP-first crawl prototype | spider |
 
 Build combinations:
 
@@ -216,6 +236,9 @@ cargo build --release --features surrealdb
 
 # Full pipeline — crawl → chunk → embed → hybrid search
 cargo build --release --features "surrealdb embeddings"
+
+# Everything — in-process embeddings, document extraction, spider engine
+cargo build --release --features "surrealdb embeddings fastembed-embed xberg-extract spider-crawl"
 ```
 
 ---

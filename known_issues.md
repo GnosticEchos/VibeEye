@@ -7,12 +7,23 @@ planned improvements, see [GitHub Issues](https://github.com/GnosticEchos/VibeEy
 
 - **Authentication:** No built-in support for login forms or session-based auth.
   Only publicly accessible content is supported.
-- **Servo alpha quality:** Servo 0.1.0 is pre-1.0. Some sites may render differently
+- **Servo alpha quality:** Servo 0.8.0 is pre-1.0. Some sites may render differently
   than Chromium. Mitigated with `libc::_exit(0)` to avoid SpiderMonkey segfault on
   process exit.
 - **SPA edge cases:** Some client-side rendering patterns (Astro partial hydration,
   heavy WASM) may not settle fully. The SPA settle loop handles most cases.
-- **Anti-bot blocking:** Sites like GitHub may return JS-gated or rate-limited content.
-  This is expected from the target site, not a bug in VibeEye.
-- **Memory:** Each browser session loads a full Servo instance. The engine drops the
-  WebView between pages to prevent OOM on long crawls.
+- **Anti-bot blocking:** Challenge interstitials (Netlify "verifying your connection",
+  Cloudflare "checking your browser") are detected by content signature and dropped —
+  but **not solved**. There is no interactive browser, and the HTTP probe and Servo
+  keep separate cookie jars, so a challenge solved elsewhere does not authorize the
+  crawler. Sites that hard-block (GitHub) yield 0 chunks; that is expected.
+- **Memory:** A single Servo instance grows over long crawls (5–7 GB observed past
+  2,300 pages). In-process restart is unsupported, so "engine under pressure"
+  warnings are informational — size the machine for the crawl.
+- **Document extraction:** Text-based PDFs and Office files only. There is no OCR, so
+  scanned or image-only documents extract no text and are skipped.
+- **Language policy:** Rejected languages are emitted as failed results, so they are
+  counted in the crawl summary's `errors=`. A large error count on a localized site
+  is the filter working, not a failure. Use `RUST_LOG=vibeeye_app=debug` for reasons.
+- **CPU embeddings:** The fastembed backend is CPU-only; large crawls are
+  embedding-bound.

@@ -7,7 +7,7 @@
 Give your AI agents clean, current information from any public web page.
 
 [![Rust](https://img.shields.io/badge/rust-1.88+-dea584.svg)](https://www.rust-lang.org)
-[![Servo](https://img.shields.io/badge/servo-0.7.0-orange)](https://servo.org)
+[![Servo](https://img.shields.io/badge/servo-0.8.0-orange)](https://servo.org)
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](https://github.com/GnosticEchos/VibeEye)
 [![Built with](https://img.shields.io/badge/built%20with-SurrealDB-ff00a0)](https://surrealdb.com)
 
@@ -51,6 +51,12 @@ LLM agents are only as good as the information they can access. VibeEye bridges 
 - **Batch processing** — Fetch a list of URLs in parallel without BFS link discovery.
 - **Configurable output** — Stdout (JSON Lines), directory (files + manifest), or SurrealDB — or all three simultaneously.
 - **Help-tree introspection** — `--help-tree` generates a machine-readable JSON capability map for autonomous agents.
+- **Language-aware crawling** — `allowed_languages` drops localized duplicates (`/ja/`, `/es/`, `/zh-cn/`) at the HTTP probe, before any render. Base-language matching (`en-US` → `en`) with country-code aliases (`cn`→`zh`, `dk`→`da`).
+- **Document & archive extraction** — PDF, Office, spreadsheets, and zip/tar/7z text via the [xberg](https://crates.io/crates/xberg) Rust core (`xberg-extract` feature). No OCR/ONNX/LLM runtime; text-based documents only.
+- **MIME-aware capture** — text-family bodies (Markdown, JSON, XML, plain text) bypass the browser entirely; CSS/JS/media/fonts are never persisted; ambiguous headers are sniffed with [Magika](https://github.com/google/magika).
+- **In-process embeddings** — optional fastembed CPU backend (`fastembed-embed`) alongside OpenAI-compatible endpoints — no embedding server required.
+- **Anti-bot interstitial rejection** — Netlify/Cloudflare challenge pages (served with HTTP 200) are detected by content signature and dropped instead of polluting the corpus.
+- **Provenance & context expansion** — every search hit carries `crawled_at`; hybrid results expand to the complete heading section (not just adjacent chunks).
 
 ---
 
@@ -58,9 +64,10 @@ LLM agents are only as good as the information they can access. VibeEye bridges 
 
 ### Prerequisites
 
-- **Rust 1.88+** (`rustup upgrade` if needed)
+- **Rust 1.88+** (`rustup upgrade` if needed) — the `xberg-extract` feature needs a newer toolchain (1.99+)
 - **SurrealDB** (optional) — standalone server, or use embedded SurrealKV (`surrealkv://`)
-- **Embedding server** (optional) — Ollama, llama.cpp, or FLM for semantic search
+- **Embedding server** (optional) — Ollama, llama.cpp, or FLM for semantic search. Or skip it entirely with the in-process `fastembed-embed` backend.
+- **Magika CLI** (optional) — `magika` on `PATH` enables content sniffing for responses with missing/generic `Content-Type`. Without it those bodies fall back to browser rendering; set `VIBEYE_MAGIKA=off` to disable explicitly.
 
 > **No built-in authentication.** Only publicly accessible content is supported. Pages behind logins cannot be crawled.
 
@@ -83,6 +90,23 @@ cargo build --release --features "surrealdb embeddings"
 
 # The binary is `vibe-eye`
 ./target/release/vibe-eye --help
+```
+
+### Build features
+
+| Feature | Adds | Notes |
+|---------|------|-------|
+| `servo` | Browser engine (default) | Required for JS rendering |
+| `surrealdb` | Persistence + `db query` | Also `db list/status/reset/import/export` |
+| `embeddings` | Embedding pipeline, `db vector` / `db hybrid` | Needs a provider (endpoint or fastembed) |
+| `fastembed-embed` | In-process CPU embeddings | Implies `embeddings`; downloads weights on first use |
+| `xberg-extract` | PDF/Office/spreadsheet/archive text extraction | Toolchain 1.99+; no OCR |
+| `spider-crawl` | `--engine spider` (HTTP-first prototype) | No JS rendering |
+
+Typical "everything" build:
+
+```bash
+cargo build --release --features "surrealdb embeddings fastembed-embed xberg-extract spider-crawl"
 ```
 
 ### Try it in 30 seconds
@@ -158,28 +182,31 @@ vibe-eye crawl <URL> [options]
 
 Options:
   --config <FILE>             Custom TOML config path
-  --max-depth <N>             Maximum BFS depth (default: 2)
-  --max-pages <N>             Max pages (0 = unlimited, default: 100)
+  --max-depth <N>             Maximum BFS depth (omit for unlimited)
+  --max-pages <N>             Max pages (omit for unlimited)
+  --max-discovered-urls <N>   Cap on discovered URLs (omit for unlimited)
   -f, --format <FORMAT>       Output format
   -o, --output <DIR>          Directory output (files + manifest.json)
   --urls-file <FILE>          Additional seed URLs (one per line; `-` for stdin)
   --output-urls <FILE>        Append discovered URLs to a text file
   --respect-robots <bool>     Respect robots.txt (default: false)
   --requests-per-second <N>   Rate limit per host (default: 2.0)
-  --concurrency <N>           Concurrent browser sessions (default: 4)
   --same-origin <bool>        Stay on same origin (default: true)
   --timeout <SECONDS>         Per-page timeout (default: 15)
   --sitemap <bool>            Pre-seed queue from sitemap.xml (default: false)
+  --engine <servo|spider>     Crawl engine (default: servo; spider needs spider-crawl)
   --surrealdb                 Persist to SurrealDB
   --embed                     Generate embeddings (requires --surrealdb)
   --devtools                  Enable DevTools server (random port, set VIBEYE_DEVTOOLS=1)
 ```
 
+> **There is no default page/depth limit.** Omit `--max-pages`/`--max-depth` (or the config keys) and the crawl runs until the queue is exhausted — which on a large site can mean tens of thousands of pages. Set a limit for exploratory crawls.
+
 The crawl engine:
-1. **Resolves** the seed URL and builds initial queue (optionally from sitemap.xml)
+1. **Resolves** the seed URL and builds the initial queue — optionally pre-seeded from `sitemap.xml`. Sitemap entries may live on subdomains of the seed host (a sitemap is the site's own declaration of where its content lives); unrelated hosts are still rejected under `same_origin`.
 2. **Loads** robots.txt if `--respect-robots`
 3. **BFS loop**: pops URLs, checks depth/robots/max_pages, rate-limits per host
-4. **Per page**: navigates → checks HTTP status → settles if `<script>` detected → captures HTML + localStorage → validates (rejects 4xx/5xx, soft-404s, noindex) → auto-detects SPA → extracts structured metadata (JSON-LD, Open Graph) → distills content
+4. **Per page**: HTTP probe → **language policy gate** (rejects non-allowed languages before any render) → content-type routing (verbatim text bypasses the browser; documents go to xberg; CSS/JS/media/fonts are skipped) → navigates → checks HTTP status → settles if `<script>` detected → captures HTML + localStorage → validates (rejects 4xx/5xx, soft-404s, `noindex`, bot-challenge interstitials) → auto-detects SPA → extracts structured metadata (JSON-LD, Open Graph) → distills content
 5. **Emits** results to all configured output sinks in batches of 50
 
 ### `batch` — targeted URL fetching
@@ -190,7 +217,6 @@ vibe-eye batch <FILE> [options]
 Options:
   -f, --format <FORMAT>       Output format
   -o, --output <DIR>          Directory output
-  --concurrency <N>           Max concurrent fetches (default: 4)
   --timeout <SECONDS>         Per-page timeout (default: 15)
   --settle-ms <MS>            SPA settle time in ms (default: 2000)
   --surrealdb                 Persist to SurrealDB
@@ -313,11 +339,15 @@ More-specific sections override less-specific ones. Every field is optional.
 max_depth = 2
 max_pages = 100
 format = "markdown"
-concurrency = 4
 timeout = 15
 same_origin = true
 respect_robots = false
 requests_per_second = 2.0
+sitemap = true
+
+# Language policy (omit allowed_languages for no filtering)
+default_language = "en"
+allowed_languages = "en, es, dk, cn, fr"
 
 # SurrealDB (optional)
 db_url = "surrealkv://~/.local/share/vibe-eye/db"
@@ -351,6 +381,42 @@ max_depth = 5
 sitemap = true
 ```
 
+> Full annotated reference: [`crawl.example.toml`](crawl.example.toml).
+
+### Language policy
+
+Localized sites publish every page under N locale prefixes, so an unfiltered crawl grows the corpus ~N× and ranking competes with near-duplicate translations.
+
+```toml
+default_language  = "en"                  # assumed when a page declares none
+allowed_languages = "en, es, dk, cn, fr"  # or "all" (default) for no filtering
+```
+
+| Aspect | Behaviour |
+|--------|-----------|
+| Signals | `Content-Language` header → `<html lang>` (first 8 KiB) → `default_language` |
+| Matching | Base language only: `en-US`→`en`, `zh-CN`→`zh`. Regions are **not** distinguished (`zh-cn` also allows `zh-tw`) |
+| Aliases | `cn`→`zh`, `dk`→`da`, `jp`→`ja`, `kr`→`ko`, `tw`/`hk`→`zh`, `br`→`pt`, `gr`→`el`, `il`→`he`, `us`/`gb`→`en`. `uk` stays **Ukrainian** (real ISO 639-1) |
+| Cost | Rejected pages cost **one HTTP probe** — no render, chunk, embed, or write. Runs before the freshness check |
+| Undeclared pages | Judged as `default_language`. If that default is outside the allowlist, every undeclared page is skipped — a warning is logged at startup |
+| Invalid tags | Warned about and ignored; a list with no valid tags disables filtering (never over-filters) |
+| Reporting | Skips are emitted as failed results, so the crawl summary's `errors=` includes them. Use `RUST_LOG=vibeeye_app=debug` to see reasons live |
+
+Applies to both crawl engines. The `batch` command (explicit URL list) does not apply the policy.
+
+### Environment variables
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `VIBEYE_DB_URL` | Overrides `db_url` | config value |
+| `VIBEYE_SERVO_DATA_DIR` | Servo profile / IndexedDB / CacheStorage location | `~/.local/share/vibe-eye/servo` (disposable) |
+| `FASTEMBED_CACHE_DIR` | fastembed model-weight cache | `./.fastembed_cache` (CWD-relative) |
+| `VIBEYE_MAGIKA` | `off` disables content sniffing | enabled if `magika` is on `PATH` |
+| `VIBEYE_DEVTOOLS` | `1` enables the Servo DevTools server | off |
+| `VIBEYE_TEST_STUB` | Stub browser backend for tests | off |
+| `VIBEYE_EXPERIMENTAL_PREFS` | Opt into experimental Servo preferences | off |
+| `RUST_LOG` | Tracing filter, overrides the CLI's per-crate default | `off,…=info` (`-v` → debug) |
+
 ### Database URL formats
 
 | Scheme | Description |
@@ -379,6 +445,23 @@ endpoints = [
 ```
 
 Tested with: Ollama, llama.cpp, FLM (AMD NPU), OpenAI API.
+
+### In-process embeddings (fastembed)
+
+No embedding server needed — build with `fastembed-embed` and point the provider at fastembed:
+
+```toml
+[global.embeddings]
+provider = "fastembed"              # aliases: "local", "candle"
+model = "BAAI/bge-base-en-v1.5"     # 768-d, absolute position embeddings
+dimensions = 768
+context_window = 512
+```
+
+- **CPU-only** (Candle backend). Weights download on first use into `FASTEMBED_CACHE_DIR`.
+- The backend is `bert-text`, which requires **absolute** position embeddings. ALiBi models (jina-v2/v3) and NomicBert models (nomic-v1.5, arctic-embed-m-long) fail with an actionable error message rather than a cryptic tensor error.
+- bge retrieval models get the query instruction prefix applied automatically.
+- Long-context 768-d alternatives are limited — serve those over an OpenAI-compatible endpoint instead.
 
 ### Embedding dimension handling
 
@@ -539,6 +622,19 @@ The engine thread loops: `servo.spin_event_loop()` → `try_recv(command)` → h
 3. Output format applied: Markdown (via `html-to-markdown-rs`), plain text (tag-stripped), or raw HTML
 4. Structured metadata extracted: JSON-LD (`<script type="application/ld+json">`) + Open Graph meta tags
 
+### Capture routing
+
+Every response is classified before anything expensive happens:
+
+| Body kind | Examples | Handling |
+|-----------|----------|----------|
+| **Render** | HTML, unknown types | Full Servo navigation + settle |
+| **Verbatim** | Markdown, JSON, XML, plain text, CSV | Body used as-is — browser bypassed entirely |
+| **Extract** | PDF, DOCX/XLSX/PPTX, ODT, EPUB, RTF, zip/tar/7z/gzip | xberg extracts text from the probe bytes; result flows through the normal Markdown → chunk → embed pipeline. Archive members are emitted under their path as `##` headings |
+| **Skip** | CSS, JS, images, fonts, audio/video, wasm | Never rendered or persisted |
+
+Ambiguous responses (no `Content-Type`, or `application/octet-stream`) are sniffed with Magika and routed by detected group and confidence. Without the `xberg-extract` feature, document bodies are skipped.
+
 ### Semantic chunking
 
 For embedding, pages are split into chunks using heading-aware segmentation:
@@ -552,7 +648,9 @@ For embedding, pages are split into chunks using heading-aware segmentation:
 Two-phase retrieval:
 1. **BM25 pre-filter** — full-text search across all chunks to find candidate pages (fast, keyword-relevant)
 2. **KNN rerank** — vector similarity search only on chunks from candidate pages (precision, semantically relevant)
-3. **Context expansion** — for each top result, adjacent chunks (before and after) are included for richer context
+3. **Section-complete expansion** — each top result is expanded to its **complete heading section** (not merely adjacent chunks), with ±1/±2-chunk fallbacks and a 24,000-character cap. Overlapping chunk text is de-duplicated.
+
+Every result carries provenance: `page_url`, `heading_path`, `crawled_at` (when the source was last verified), plus `bm25_score` and `vector_distance`.
 
 ---
 
@@ -577,18 +675,18 @@ Two-phase retrieval:
 ## Known limitations
 
 - **Authentication:** No built-in support for login forms, cookies, or session-based auth. Only public pages.
-- **Servo alpha quality:** Servo 0.7.0 is pre-1.0. Some sites may render differently than Chromium. The engine now decouples WebGL from default features, eliminating headless WebGL panics. SpiderMonkey has a global mutex destructor that can segfault on normal process exit — VibeEye mitigates this with `libc::_exit(0)`.
-- **SPA edge cases:** Some client-side routing patterns (Astro partial hydration, heavy WASM) may not settle properly. Known issue: SurrealDB docs crawl misses sub-pages.
-- **Anti-bot protection:** Sites like GitHub may return JS-gated or rate-limited content. 0 chunks from GitHub crawls is expected.
-- **Memory:** Each browser session loads a full Servo instance. OOM on long crawls is mitigated by dropping the WebView between pages.
+- **Servo alpha quality:** Servo 0.8.0 is pre-1.0. Some sites may render differently than Chromium. The engine decouples WebGL from default features, eliminating headless WebGL panics. SpiderMonkey has a global mutex destructor that can segfault on normal process exit — VibeEye mitigates this with `libc::_exit(0)`.
+- **SPA edge cases:** Some client-side routing patterns (Astro partial hydration, heavy WASM) may not settle properly.
+- **Anti-bot protection:** Challenge interstitials (Netlify "verifying your connection", Cloudflare "checking your browser") are detected and dropped, but **not solved** — there is no interactive browser, and the probe and Servo have separate cookie jars. Challenge pages that pass as normal content still slip through; sites that hard-block (GitHub) yield 0 chunks, which is expected.
+- **Memory:** A single Servo instance grows over long crawls (5–7 GB observed on 2,300+ pages). In-process restart is unsupported, so pressure warnings are informational. The box needs headroom for big crawls.
+- **Document extraction:** Text-based PDFs/Office files only — no OCR, so scanned/image-only documents yield no text and are skipped.
 - **Embedding concurrency:** FLM on AMD NPU is single-threaded — set `embed_concurrency = 1` to avoid lockups.
+- **CPU embeddings:** The fastembed backend is CPU-only; large crawls are embedding-bound (a 77k-chunk crawl took ~1h54m on 32 cores).
 
 ### Known issues
 
-See [`known_issues.md`](known_issues.md) for the current list, including:
-- SurrealDB docs crawl misses sub-pages (suspected: Astro SPA rendering)
-- crates.io/surrealdb.com blog extraction may return incomplete content
-- Link extraction from some SPA frameworks
+Bugs and planned work are tracked in [GitHub Issues](https://github.com/GnosticEchos/VibeEye/issues).
+[`known_issues.md`](known_issues.md) summarizes the notable limitations above.
 
 ---
 
@@ -600,11 +698,11 @@ See [`known_issues.md`](known_issues.md) for the current list, including:
 # Minimal build
 cargo build
 
-# Full build with all features
+# DB + embeddings
 cargo build --features "surrealdb embeddings"
 
-# Release build
-cargo build --release --features "surrealdb embeddings"
+# Everything (in-process embeddings, document extraction, spider engine)
+cargo build --release --features "surrealdb embeddings fastembed-embed xberg-extract spider-crawl"
 ```
 
 ### Testing
@@ -612,19 +710,26 @@ cargo build --release --features "surrealdb embeddings"
 Tests use a stub backend (no real Servo engine) activated by the `VIBEYE_TEST_STUB` environment variable:
 
 ```bash
-# All tests
-cargo test --features "surrealdb embeddings"
+# Whole workspace, every feature (the canonical command)
+cargo test --workspace --all-features
 
 # Specific test suite
 cargo test -p vibeeye-app --test crawl_e2e --features surrealdb
 ```
 
+Network-dependent tests are opt-in:
+
+| Variable | Test |
+|----------|------|
+| `VIBEYE_XBERG_TEST=1` | Live PDF/archive extraction through xberg |
+| `VIBEYE_FASTEMBED_TEST=1` | Live fastembed inference (downloads weights) |
+
 ### Code quality gates
 
 ```bash
 cargo fmt --check
-cargo clippy -- -D warnings
-cargo test --features "surrealdb embeddings"
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
 ```
 
 ### Project principles
@@ -664,13 +769,13 @@ vibeeye/
 │   ├── vibeeye-app/              # Core library: browser, crawl, extraction, DB, embeddings
 │   │   └── src/
 │   │       ├── browser/          # Servo engine wrapper + BrowserSession
-│   │       ├── crawl/            # BFS engine, link extraction, output sinks, validation
+│   │       ├── crawl/            # BFS engine, links, language policy, output sinks, validation
 │   │       ├── config/           # Hierarchical TOML config loader
-│   │       ├── db/               # SurrealDB client, migrations, CRUD, import/export
+│   │       ├── db/               # SurrealDB client, migrations, CRUD, import/export, search
 │   │       ├── extraction/       # Content cleaning and format conversion
 │   │       ├── chunk/            # Heading-aware semantic chunking
-│   │       ├── embed/            # OpenAI-compatible embedding provider
-│   │       └── tools/            # Browse/Snapshot/Extract tool implementations
+│   │       ├── embed/            # Embedding providers (OpenAI-compatible HTTP + fastembed)
+│   │       └── tools/            # Browse/Snapshot/Extract, MIME routing, Magika sniff, xberg assets
 │   ├── vibeeye-cli/              # CLI binary with clap + help-tree introspection
 │   └── vibeeye-mcp/              # MCP server (13 tools over stdio)
 │

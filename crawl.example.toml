@@ -10,10 +10,12 @@
 
 # ── Crawl behaviour ─────────────────────────────────────────────────────────
 
-# Maximum crawl depth from the seed URL.  (default: 2)
+# Maximum crawl depth from the seed URL.  Omit for unlimited — there is no
+# built-in default.  (default: unlimited)
 max_depth = 2
 
-# Maximum pages to crawl (0 = unlimited).  (default: 100)
+# Maximum pages to crawl.  Omit for unlimited — large sites can reach tens of
+# thousands of pages.  (default: unlimited)
 max_pages = 100
 
 # Content format: "markdown", "html", or "text".  (default: "markdown")
@@ -25,10 +27,9 @@ respect_robots = false
 # Requests per second throttle (per host).  (default: 2.0)
 requests_per_second = 2.0
 
-# Concurrent browser sessions.  (default: 4)
-concurrency = 4
-
-# Stay on the same origin as the seed URL.  (default: true)
+# Stay on the same origin as the seed URL.  Link discovery is scoped to the page
+# being crawled; sitemap seeds may additionally use subdomains of the seed host.
+# (default: true)
 same_origin = true
 
 # Page load timeout in seconds.  (default: 15)
@@ -39,6 +40,28 @@ sitemap = false
 
 # Directory to write crawled pages (unset = stdout).  (default: none)
 # output = "./crawl_output"
+
+# ── Language policy ─────────────────────────────────────────────────────────
+#
+# Localized sites publish every page under N locale prefixes; without a filter
+# the corpus grows ~Nx and ranking competes with near-duplicate translations.
+#
+# Signals, in authority order: Content-Language header -> <html lang> (first
+# 8 KiB) -> default_language.  Matching is on the BASE language (en-US -> en,
+# zh-CN -> zh), so regions are not distinguished.
+#
+# Country-code aliases are resolved: cn->zh, dk->da, jp->ja, kr->ko, tw/hk->zh,
+# br->pt, gr->el, il->he, us/gb->en.  "uk" stays Ukrainian (real ISO 639-1).
+#
+# Rejected languages cost one HTTP probe each — no render, chunk, embed, or
+# write — and are counted as errors in the crawl summary.
+
+# Language assumed for pages that declare none.  (default: "en")
+default_language = "en"
+
+# "all" for no filtering (default), or a comma-delimited allowlist.
+allowed_languages = "all"
+# allowed_languages = "en, es, dk, cn, fr"
 
 # ── SurrealDB ────────────────────────────────────────────────────────────────
 
@@ -62,7 +85,10 @@ surrealdb_db = "crawl"
 
 [global.embeddings]
 
-# Provider type.  Only "openai-compatible" is supported.  (required)
+# Provider type.  (required)
+#   "openai-compatible" — any /v1/embeddings API (Ollama, llama.cpp, FLM, OpenAI)
+#   "fastembed"         — in-process CPU inference (aliases: "local", "candle");
+#                         requires the fastembed-embed build feature
 provider = "openai-compatible"
 
 # HTTP endpoint for the embeddings API.
@@ -86,6 +112,7 @@ endpoint = "http://localhost:11434/v1/embeddings"
 # Examples:
 #   Ollama / llama.cpp:  nomic-embed-text, mxbai-embed-large
 #   FLM (AMD NPU):       embed-gemma:300m  (requires an LLM loaded concurrently)
+#   fastembed:           BAAI/bge-base-en-v1.5 (768-d), BAAI/bge-small-en-v1.5 (384-d)
 model = "nomic-embed-text"
 
 # Vector dimension (optional — auto-detected from first API response).
@@ -113,6 +140,34 @@ chunk_overlap = 50
 # concurrent batches cause lockups. The client still sends retries with
 # exponential backoff if a batch stalls.
 embed_concurrency = 4
+
+
+# ── In-process embeddings (fastembed) ───────────────────────────────────────
+#
+# Alternative to an embedding server — requires the fastembed-embed feature:
+#
+# [global.embeddings]
+# provider = "fastembed"
+# model = "BAAI/bge-base-en-v1.5"   # 768-d, absolute position embeddings
+# dimensions = 768
+# context_window = 512
+#
+# CPU-only (Candle).  Weights download on first use into FASTEMBED_CACHE_DIR.
+# The bert-text backend needs ABSOLUTE position embeddings: ALiBi models
+# (jina-v2/v3) and NomicBert models fail with an actionable error.
+
+
+# ── Environment variables ───────────────────────────────────────────────────
+#
+# VIBEYE_DB_URL           Overrides db_url
+# VIBEYE_SERVO_DATA_DIR   Servo profile / IndexedDB / CacheStorage directory
+#                         (default: ~/.local/share/vibe-eye/servo, disposable)
+# FASTEMBED_CACHE_DIR     fastembed model-weight cache
+#                         (default: ./.fastembed_cache, CWD-relative)
+# VIBEYE_MAGIKA           "off" disables content sniffing
+# VIBEYE_DEVTOOLS         "1" enables the Servo DevTools server
+# VIBEYE_TEST_STUB        Stub browser backend for tests
+# RUST_LOG                Tracing filter (overrides the CLI default)
 
 
 # ── CLI theming (help-tree output styling) ─────────────────────────────────

@@ -47,6 +47,19 @@ cargo build --release --features "surrealdb embeddings"
 install -m 755 target/release/vibe-eye target/release/vibeeye-mcp ~/.local/bin/
 ```
 
+Optional features — add them to the `--features` list as needed:
+
+| Feature | Adds |
+|---------|------|
+| `fastembed-embed` | In-process CPU embeddings — no Ollama/embedding server required |
+| `xberg-extract` | PDF / Office / spreadsheet / archive text extraction (toolchain 1.99+) |
+| `spider-crawl` | `--engine spider` HTTP-first crawl prototype |
+
+```bash
+# Everything, including in-process embeddings and document extraction
+cargo build --release --features "surrealdb embeddings fastembed-embed xberg-extract spider-crawl"
+```
+
 Verify the binaries are in your `PATH`:
 
 ```bash
@@ -182,10 +195,14 @@ max_pages = 100
 format = "markdown"
 respect_robots = false
 requests_per_second = 2.0
-concurrency = 4
 same_origin = true
 timeout = 15
 sitemap = false
+
+# Language policy — omit allowed_languages for no filtering
+default_language = "en"
+allowed_languages = "all"
+# allowed_languages = "en, es, dk, cn, fr"
 
 # ── SurrealDB ────────────────────────────────────────────────────────────────
 db_url = "ws://Vibe:Sparkles!@127.0.0.1:8003"
