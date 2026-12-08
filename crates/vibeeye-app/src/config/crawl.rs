@@ -13,6 +13,10 @@
 //! same_origin = true
 //! timeout = 15
 //! sitemap = false
+//! default_language = "en"
+//! # "all" (default) or a comma-delimited allowlist; base-language matching,
+//! # country-code aliases resolved (cn→zh, dk→da, jp→ja, kr→ko, …).
+//! allowed_languages = "en, es, dk, cn, fr"
 //!
 //! [domain."example.com"]
 //! max_depth = 3
@@ -48,6 +52,12 @@ pub struct CrawlProfile {
     pub same_origin: Option<bool>,
     pub timeout: Option<u64>,
     pub sitemap: Option<bool>,
+    /// Language assumed for pages that declare none (e.g. "en").
+    pub default_language: Option<String>,
+    /// "all" (default) or a comma-delimited allowlist, e.g. "en, es, dk, cn, fr".
+    /// Matching is on the base language; country-code aliases (cn→zh, dk→da)
+    /// are resolved. Non-allowed languages are skipped before rendering.
+    pub allowed_languages: Option<String>,
     pub output: Option<String>,
     /// SurrealDB connection URL (e.g. "ws://user:pass@127.0.0.1:8000",
     /// "surrealkv:///path/to/db", "mem://"). Overrides surrealdb_path.
@@ -119,6 +129,8 @@ impl CrawlProfile {
         merge_opt!(self, other, same_origin, copy);
         merge_opt!(self, other, timeout, copy);
         merge_opt!(self, other, sitemap, copy);
+        merge_opt!(self, other, default_language);
+        merge_opt!(self, other, allowed_languages);
         merge_opt!(self, other, output);
         merge_opt!(self, other, db_url);
         merge_opt!(self, other, surrealdb_path);

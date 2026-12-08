@@ -41,6 +41,8 @@ pub(crate) struct UrlMetadata {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub content_type: Option<String>,
+    /// Response Content-Language — the most authoritative language signal.
+    pub content_language: Option<String>,
 }
 
 /// Bodies larger than this are not retained by the probe. Sized to cover
@@ -89,6 +91,11 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let content_language = response
+        .headers()
+        .get(reqwest::header::CONTENT_LANGUAGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     let final_url = response.url().to_string();
     // Binary documents need raw bytes (xberg); ambiguous headers need bytes
     // for sniffing. Everything else decodes to text (charset-aware).
@@ -125,6 +132,7 @@ pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
         etag,
         last_modified,
         content_type,
+        content_language,
     })
 }
 

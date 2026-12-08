@@ -308,6 +308,10 @@ fn build_crawl_options(
         timeout_secs: timeout.or(profile.timeout).unwrap_or(15),
         use_sitemap: sitemap.or(profile.sitemap).unwrap_or(false),
         settle_ms: 2000,
+        language_policy: crawl::LanguagePolicy::new(
+            profile.default_language.as_deref(),
+            profile.allowed_languages.as_deref(),
+        ),
         outputs,
     }
 }

@@ -114,6 +114,23 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             continue;
         }
 
+        // Language policy: skip locales outside the allowed set. The spider
+        // driver has no separate probe, so the gate runs on the fetched
+        // headers + body — before chunking, embedding, or persistence.
+        if let Some(reason) = opts.language_policy.rejection(
+            hdr(reqwest::header::CONTENT_LANGUAGE).as_deref(),
+            Some(&capture.html),
+        ) {
+            tracing::debug!(%url, %reason, "spider: skipped by language policy");
+            errors += 1;
+            results.push(CrawlResult::failed(&url, 0, &opts.format, &reason));
+            if results.len() >= 50 {
+                emit_results(&results, &opts).await?;
+                results.clear();
+            }
+            continue;
+        }
+
         // Layer 1 (6.7): ETag/Last-Modified match against a freshness-tracking
         // sink → skip rendering and extraction entirely (BUG-7).
         let mut layer1: Option<CrawlResult> = None;
@@ -185,6 +202,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                             etag: capture.etag.clone(),
                             last_modified: capture.last_modified.clone(),
                             content_type: capture.content_type.clone(),
+                            content_language: None,
                         };
                         match crate::tools::common::capture_page_with_metadata(
                             session,

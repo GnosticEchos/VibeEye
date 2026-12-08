@@ -48,6 +48,7 @@ fn test_should_crawl_page_depth_limit() {
         timeout_secs: 5,
         use_sitemap: false,
         settle_ms: 2000,
+        language_policy: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     assert!(should_crawl_page(0, "https://example.com/", &robots, &opts));
@@ -76,6 +77,7 @@ fn test_should_crawl_page_respects_robots() {
         timeout_secs: 5,
         use_sitemap: false,
         settle_ms: 2000,
+        language_policy: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     assert!(should_crawl_page(
@@ -115,6 +117,7 @@ fn test_enqueue_discovered_adds_links() {
         timeout_secs: 5,
         use_sitemap: false,
         settle_ms: 2000,
+        language_policy: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     let mut visited = HashSet::new();
@@ -153,6 +156,7 @@ fn test_enqueue_discovered_allows_external_when_same_origin_false() {
         timeout_secs: 5,
         use_sitemap: false,
         settle_ms: 2000,
+        language_policy: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     let mut visited = HashSet::new();
@@ -182,6 +186,7 @@ fn test_enqueue_discovered_respects_max_depth() {
         timeout_secs: 5,
         use_sitemap: false,
         settle_ms: 2000,
+        language_policy: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     let mut visited = HashSet::new();
@@ -215,6 +220,7 @@ fn test_enqueue_discovered_deduplicates() {
         timeout_secs: 5,
         use_sitemap: false,
         settle_ms: 2000,
+        language_policy: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     let mut visited = HashSet::new();
@@ -319,6 +325,7 @@ fn test_build_queue_without_sitemap() {
         timeout_secs: 5,
         use_sitemap: false,
         settle_ms: 2000,
+        language_policy: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
 

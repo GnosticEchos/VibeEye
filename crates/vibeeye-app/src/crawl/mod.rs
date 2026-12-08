@@ -15,6 +15,7 @@ use tracing::{debug, info};
 use url::Url;
 use vibeeye_core::ContentFormat;
 
+mod language;
 mod links;
 pub mod robots;
 pub mod sitemap;
@@ -24,6 +25,7 @@ pub mod validator;
 
 pub use crate::output;
 pub use crate::output::{CrawlResult, build_manifest_entry, write_manifest};
+pub use language::LanguagePolicy;
 pub use links::{extract_links, extract_markdown_links, is_same_origin, is_same_site, normalize_url};
 
 /// Options that drive a crawl job.
@@ -44,6 +46,8 @@ pub struct CrawlOptions {
     pub timeout_secs: u64,
     pub use_sitemap: bool,
     pub settle_ms: u64,
+    /// Which languages may enter the corpus (default: all).
+    pub language_policy: LanguagePolicy,
     pub outputs: Vec<std::sync::Arc<dyn output::CrawlOutput>>,
 }
 
@@ -231,6 +235,20 @@ async fn crawl_one_page(
     } else {
         crate::tools::common::resolve_url_metadata(url).await
     };
+    // Language policy gate: reject non-allowed languages from the probe alone,
+    // before the freshness check and before any Servo render. The probe's
+    // Content-Language header and static body carry the signals; when the probe
+    // failed there is nothing to judge, so the page proceeds.
+    if let Some(meta) = &metadata
+        && let Some(reason) = opts.language_policy.rejection(
+            meta.content_language.as_deref(),
+            meta.static_html.as_deref(),
+        )
+    {
+        tracing::debug!(%url, %reason, "skipped by language policy");
+        return error_result(url, depth, &opts.format, &crate::Error::Extraction(reason));
+    }
+
     // Incremental crawl, layer 1 (6.7): if a freshness-tracking sink knows
     // this page and the HTTP probe returns the same ETag, skip the fetch.
     // Unchanged results carry no content (sinks that don't track freshness
