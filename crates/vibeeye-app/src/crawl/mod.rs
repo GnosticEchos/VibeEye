@@ -18,6 +18,7 @@ use vibeeye_core::ContentFormat;
 mod language;
 mod links;
 pub mod robots;
+pub mod rules;
 pub mod sitemap;
 #[cfg(feature = "spider-crawl")]
 pub mod spider_driver;
@@ -27,6 +28,7 @@ pub use crate::output;
 pub use crate::output::{CrawlResult, build_manifest_entry, write_manifest};
 pub use language::LanguagePolicy;
 pub use links::{extract_links, extract_markdown_links, is_same_origin, is_same_site, normalize_url};
+pub use rules::UrlRules;
 
 /// Options that drive a crawl job.
 #[derive(Debug, Clone)]
@@ -48,6 +50,8 @@ pub struct CrawlOptions {
     pub settle_ms: u64,
     /// Which languages may enter the corpus (default: all).
     pub language_policy: LanguagePolicy,
+    /// Queue-time URL exclusions (default: none).
+    pub url_rules: UrlRules,
     pub outputs: Vec<std::sync::Arc<dyn output::CrawlOutput>>,
 }
 

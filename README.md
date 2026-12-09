@@ -195,6 +195,8 @@ Options:
   --timeout <SECONDS>         Per-page timeout (default: 15)
   --sitemap <bool>            Pre-seed queue from sitemap.xml (default: false)
   --engine <servo|spider>     Crawl engine (default: servo; spider needs spider-crawl)
+  --exclude <PATTERN>         Exclude URLs (repeatable). Bare = substring on
+                              path+query; prefixes: `glob:`, `re:`, `host:`
   --surrealdb                 Persist to SurrealDB
   --embed                     Generate embeddings (requires --surrealdb)
   --devtools                  Enable DevTools server (random port, set VIBEYE_DEVTOOLS=1)
@@ -403,6 +405,36 @@ allowed_languages = "en, es, dk, cn, fr"  # or "all" (default) for no filtering
 | Reporting | Skips are emitted as failed results, so the crawl summary's `errors=` includes them. Use `RUST_LOG=vibeeye_app=debug` to see reasons live |
 
 Applies to both crawl engines. The `batch` command (explicit URL list) does not apply the policy.
+
+### URL exclusions
+
+Noisy URL classes (per-version changelogs, locale mirrors, pagination traps) are cheapest to drop **before** the fetch:
+
+```bash
+vibe-eye crawl https://tauri.app/ --exclude '/release/' --exclude 're:^/v[0-9]+\.'
+```
+
+```toml
+[global]
+exclude = ["glob:**/changelog/**"]   # everywhere
+
+[domain."tauri.app"]
+exclude = ["/release/"]               # repeat site: remembered
+```
+
+| Form | Matched against | Semantics |
+|------|-----------------|-----------|
+| `foo` | path + query | literal substring |
+| `glob:foo` | path + query | globset full match (`*` stops at `/`, `**` crosses) |
+| `re:foo` | path + query | regex search (anchor with `^`/`$` yourself) |
+| `host:foo` | host | exact host **or any subdomain** (dot-boundary, so `host:tauri.app` never matches `eviltauri.app`) |
+
+- **Queue-time, pre-fetch** — an excluded URL costs no request, render, chunk, embed, or write. On `tauri.app`, `--exclude '/release/'` dropped 3,076 sitemap entries before a single fetch.
+- **Union merge** across `global` → `domain` → `subdomain`, plus any `--exclude` flags. A domain adds to what it inherits; it cannot drop inherited rules.
+- **Non-host rules never see the scheme or host**, so a full-URL pattern like `https://cdn.example.com/` can never match — use `host:`.
+- **Seeds are exempt** — a seed you pass explicitly is crawled even if it matches (a warning is logged), so an over-broad rule can't silently produce an empty crawl.
+- **Invalid patterns fail fast** — a bad glob/regex aborts before the crawl starts rather than silently over- or under-filtering.
+- The `--engine spider` driver applies rules after its fetch (spider exposes only an exact-URL blacklist), so excluded pages still cost one request there.
 
 ### Environment variables
 

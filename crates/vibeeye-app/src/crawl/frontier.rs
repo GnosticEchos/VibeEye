@@ -31,6 +31,7 @@ pub(super) async fn build_queue(
         // Fetch sitemap from the seed URL path (e.g., https://example.com/docs → https://example.com/docs/sitemap.xml)
         let base = Url::parse(&opts.url).ok();
         let mut cross_site = 0usize;
+        let mut excluded = 0usize;
         for url in sitemap::fetch_sitemap(seed_url).await {
             // A sitemap is the site's own declaration of where its content
             // lives, so subdomains of the seed host are trusted branches
@@ -40,6 +41,12 @@ pub(super) async fn build_queue(
                 && base.as_ref().is_some_and(|b| !is_same_site(&url, b))
             {
                 cross_site += 1;
+                continue;
+            }
+            // Exclusions are queue-time and pre-fetch: an excluded sitemap
+            // entry costs nothing beyond parsing it.
+            if opts.url_rules.exclusion(&url).is_some() {
+                excluded += 1;
                 continue;
             }
             let normalized = normalize_url(&url);
@@ -56,6 +63,9 @@ pub(super) async fn build_queue(
                 "sitemap entries skipped: outside seed site (same_origin = true)"
             );
         }
+        if excluded > 0 {
+            tracing::info!(excluded, "sitemap entries skipped by exclusion rules");
+        }
     }
 
     // Use curated seed URLs when provided, otherwise fall back to single url
@@ -67,6 +77,15 @@ pub(super) async fn build_queue(
 
     for url in &seeds {
         let seed = normalize_url(url);
+        // Seeds are explicit user intent: never silently dropped, but warn so
+        // an over-broad rule doesn't look like a broken crawl.
+        if let Some(pattern) = opts.url_rules.exclusion(&seed) {
+            tracing::warn!(
+                %seed,
+                pattern,
+                "seed URL matches an exclusion rule; crawling it anyway"
+            );
+        }
         if !visited.contains(&seed) {
             visited.insert(seed.clone());
             queue.push_back((seed, 0));
@@ -158,6 +177,7 @@ pub(super) fn enqueue_discovered(
 pub(super) struct LinkDiscoveryMetrics {
     total_links: usize,
     same_origin_filtered: usize,
+    rules_filtered: usize,
     already_visited: usize,
     max_discovered_limited: usize,
     enqueued: usize,
@@ -172,6 +192,7 @@ impl LinkDiscoveryMetrics {
             url,
             total = self.total_links,
             same_origin_filtered = self.same_origin_filtered,
+            rules_filtered = self.rules_filtered,
             already_visited = self.already_visited,
             max_limited = self.max_discovered_limited,
             enqueued = self.enqueued,
@@ -205,6 +226,12 @@ pub(super) fn enqueue_discovered_links(
             continue;
         }
         let normalized = normalize_url(link);
+        // Exclusion rules are evaluated before the visited/cap checks so an
+        // excluded URL is never fetched, rendered, or counted as discovered.
+        if opts.url_rules.exclusion(&normalized).is_some() {
+            metrics.rules_filtered += 1;
+            continue;
+        }
         let can_enqueue = !visited.contains(&normalized)
             && opts
                 .max_discovered_urls

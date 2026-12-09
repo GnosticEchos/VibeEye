@@ -58,6 +58,12 @@ pub struct CrawlProfile {
     /// Matching is on the base language; country-code aliases (cn→zh, dk→da)
     /// are resolved. Non-allowed languages are skipped before rendering.
     pub allowed_languages: Option<String>,
+    /// URL exclusion patterns, applied at queue time (zero requests for
+    /// excluded URLs). Merged as a **union** across global → domain →
+    /// subdomain, so a domain can add rules but not drop inherited ones.
+    /// Pattern kinds: bare = literal substring on path+query, `glob:`,
+    /// `re:`, `host:`.
+    pub exclude: Option<Vec<String>>,
     pub output: Option<String>,
     /// SurrealDB connection URL (e.g. "ws://user:pass@127.0.0.1:8000",
     /// "surrealkv:///path/to/db", "mem://"). Overrides surrealdb_path.
@@ -117,6 +123,20 @@ macro_rules! merge_opt {
     };
 }
 
+/// Union merge for list fields: a more specific level *adds* to what it
+/// inherits instead of replacing it. Duplicates are harmless — `UrlRules`
+/// de-duplicates at compile time.
+macro_rules! merge_extend {
+    ($self:ident, $other:ident, $field:ident) => {
+        if let Some(items) = &$other.$field {
+            $self
+                .$field
+                .get_or_insert_with(Vec::new)
+                .extend(items.iter().cloned());
+        }
+    };
+}
+
 impl CrawlProfile {
     /// Merge `other` into `self`, with `other` taking precedence for any
     /// field that is `Some`.
@@ -131,6 +151,7 @@ impl CrawlProfile {
         merge_opt!(self, other, sitemap, copy);
         merge_opt!(self, other, default_language);
         merge_opt!(self, other, allowed_languages);
+        merge_extend!(self, other, exclude);
         merge_opt!(self, other, output);
         merge_opt!(self, other, db_url);
         merge_opt!(self, other, surrealdb_path);
@@ -296,6 +317,51 @@ mod tests {
         let r3 = config.resolve("https://docs.example.com/page").unwrap();
         assert_eq!(r3.max_depth, Some(5));
         assert_eq!(r3.sitemap, Some(true));
+    }
+
+    #[test]
+    fn test_exclude_unions_across_levels() {
+        let mut config = CrawlConfig::default();
+        config.global.exclude = Some(vec!["glob:**/changelog/**".to_string()]);
+        config.domain.insert(
+            "example.com".to_string(),
+            CrawlProfile {
+                exclude: Some(vec!["/release/".to_string()]),
+                ..Default::default()
+            },
+        );
+        config.subdomain.insert(
+            "docs.example.com".to_string(),
+            CrawlProfile {
+                exclude: Some(vec!["re:^/v[0-9]+/".to_string()]),
+                ..Default::default()
+            },
+        );
+
+        // Unrelated host: global only.
+        let r1 = config.resolve("https://other.dev/page").unwrap();
+        assert_eq!(r1.exclude, Some(vec!["glob:**/changelog/**".to_string()]));
+
+        // Domain adds to global rather than replacing it.
+        let r2 = config.resolve("https://example.com/page").unwrap();
+        assert_eq!(
+            r2.exclude,
+            Some(vec![
+                "glob:**/changelog/**".to_string(),
+                "/release/".to_string()
+            ])
+        );
+
+        // Subdomain inherits both and adds its own.
+        let r3 = config.resolve("https://docs.example.com/page").unwrap();
+        assert_eq!(
+            r3.exclude,
+            Some(vec![
+                "glob:**/changelog/**".to_string(),
+                "/release/".to_string(),
+                "re:^/v[0-9]+/".to_string()
+            ])
+        );
     }
 
     #[test]

@@ -24,6 +24,8 @@ schemars = { workspace = true }
 servo = { workspace = true, optional = true }
 content-security-policy = { workspace = true, optional = true }
 url = { workspace = true }
+globset = { workspace = true }
+regex = { workspace = true }
 dpi = { workspace = true }
 rustls = { workspace = true }
 

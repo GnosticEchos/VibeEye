@@ -32,6 +32,7 @@ pub(super) async fn crawl_command(
     #[cfg(feature = "embeddings")] embed: bool,
     devtools: bool,
     engine: Option<String>,
+    exclude: Vec<String>,
 ) -> Result<()> {
     if devtools {
         // SAFETY: called before any threads are spawned (engine starts after this)
@@ -41,6 +42,21 @@ pub(super) async fn crawl_command(
 
     let (_config, profile) = load_profile(config_path.as_deref(), &url)?;
     let content_format = resolve_content_format(format.as_deref(), profile.format.as_deref())?;
+
+    // Exclusion rules: config (union across global/domain/subdomain) plus any
+    // --exclude flags. Compiled up front so a bad pattern fails before the
+    // crawl starts rather than silently over- or under-filtering.
+    let mut patterns = profile.exclude.clone().unwrap_or_default();
+    patterns.extend(exclude.iter().cloned());
+    let url_rules = crawl::UrlRules::new(&patterns)
+        .map_err(|e| anyhow::anyhow!("invalid exclusion pattern: {e}"))?;
+    if !url_rules.is_empty() {
+        tracing::info!(
+            rules = url_rules.len(),
+            patterns = %url_rules.patterns().collect::<Vec<_>>().join(" | "),
+            "URL exclusion rules active"
+        );
+    }
 
     #[cfg(all(feature = "embeddings", feature = "surrealdb"))]
     if embed && !surrealdb {
@@ -82,6 +98,7 @@ pub(super) async fn crawl_command(
                 surreal_output,
                 #[cfg(feature = "embeddings")]
                 embed,
+                url_rules,
             );
             vibeeye_app::crawl::spider_driver::run(opts).await?;
             #[cfg(feature = "surrealdb")]
@@ -122,6 +139,7 @@ pub(super) async fn crawl_command(
         surreal_output,
         #[cfg(feature = "embeddings")]
         embed,
+        url_rules,
     );
 
     crawl::run(opts).await?;
@@ -281,6 +299,7 @@ fn build_crawl_options(
     profile: vibeeye_app::config::CrawlProfile,
     #[cfg(feature = "surrealdb")] surreal_output: Option<vibeeye_app::db::SurrealOutput>,
     #[cfg(feature = "embeddings")] embed: bool,
+    url_rules: crawl::UrlRules,
 ) -> CrawlOptions {
     let outputs = build_outputs(
         content_format,
@@ -312,6 +331,7 @@ fn build_crawl_options(
             profile.default_language.as_deref(),
             profile.allowed_languages.as_deref(),
         ),
+        url_rules,
         outputs,
     }
 }

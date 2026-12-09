@@ -33,6 +33,7 @@ async fn test_crawl_seed_page_completes() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![Arc::new(StdoutOutput)],
     };
 
@@ -64,6 +65,7 @@ async fn test_crawl_writes_output_directory() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![Arc::new(DirectoryOutput::new(output_path.clone(), "md"))],
     };
 
@@ -119,6 +121,7 @@ async fn test_crawl_respects_max_pages() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![Arc::new(DirectoryOutput::new(output_path.clone(), "html"))],
     };
 
@@ -161,6 +164,7 @@ async fn test_crawl_html_format_output() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![Arc::new(DirectoryOutput::new(output_path.clone(), "html"))],
     };
 
@@ -201,6 +205,7 @@ async fn test_crawl_text_format_output() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![Arc::new(DirectoryOutput::new(output_path.clone(), "txt"))],
     };
 

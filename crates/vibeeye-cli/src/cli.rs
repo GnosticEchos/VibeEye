@@ -150,6 +150,12 @@ pub enum Commands {
         /// prototype; requires the spider-crawl feature)
         #[arg(long)]
         engine: Option<String>,
+
+        /// Exclude URLs matching a pattern (repeatable). Bare = substring on
+        /// path+query; prefixes: `glob:`, `re:`, `host:`. Applied at queue
+        /// time, so excluded URLs are never fetched.
+        #[arg(long, value_name = "PATTERN")]
+        exclude: Vec<String>,
     },
 
     /// Import crawl data into SurrealDB

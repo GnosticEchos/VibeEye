@@ -17,6 +17,14 @@ use tracing::{debug, info, warn};
 pub async fn run(opts: CrawlOptions) -> Result<()> {
     let mut website = Website::new(&opts.url);
 
+    if let Some(pattern) = opts.url_rules.exclusion(&opts.url) {
+        warn!(
+            url = %opts.url,
+            pattern,
+            "seed URL matches an exclusion rule; crawling it anyway"
+        );
+    }
+
     let mut cfg = spider::configuration::Configuration::new();
     if let Some(d) = opts.max_depth {
         cfg.with_depth(d as usize);
@@ -106,6 +114,26 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                     "skipped non-content type ({})",
                     capture.content_type.as_deref().unwrap_or("unknown")
                 ),
+            ));
+            if results.len() >= 50 {
+                emit_results(&results, &opts).await?;
+                results.clear();
+            }
+            continue;
+        }
+
+        // Exclusion rules. The BFS driver applies these at queue time (zero
+        // requests); spider's Configuration only offers an exact-URL
+        // blacklist, so this gate runs post-fetch — excluded pages still cost
+        // one request here, but are never extracted, embedded, or persisted.
+        if let Some(pattern) = opts.url_rules.exclusion(&url) {
+            tracing::debug!(%url, pattern, "spider: skipped by exclusion rule");
+            errors += 1;
+            results.push(CrawlResult::failed(
+                &url,
+                0,
+                &opts.format,
+                &format!("excluded by rule: {pattern}"),
             ));
             if results.len() >= 50 {
                 emit_results(&results, &opts).await?;

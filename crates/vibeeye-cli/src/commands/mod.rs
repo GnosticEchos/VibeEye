@@ -67,6 +67,7 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
             embed,
             devtools,
             engine,
+            exclude,
         } => {
             crawl_command(
                 url,
@@ -89,6 +90,7 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
                 embed,
                 devtools,
                 engine,
+                exclude,
             )
             .await
         }

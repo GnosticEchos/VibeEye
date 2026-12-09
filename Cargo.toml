@@ -33,6 +33,10 @@ servo = { version = "0.8.0", default-features = false, features = ["bundled", "j
 # Matches servo-embedder-traits' content-security-policy (Destination enum).
 content-security-policy = "0.9"
 url = "2.5"
+
+# URL exclusion rules (phase 1): ripgrep's glob matcher + regex for `re:` rules.
+globset = "0.4"
+regex = "1"
 dpi = "0.1"
 rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
 

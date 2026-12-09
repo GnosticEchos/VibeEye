@@ -49,6 +49,7 @@ fn test_should_crawl_page_depth_limit() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     assert!(should_crawl_page(0, "https://example.com/", &robots, &opts));
@@ -78,6 +79,7 @@ fn test_should_crawl_page_respects_robots() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     assert!(should_crawl_page(
@@ -118,6 +120,7 @@ fn test_enqueue_discovered_adds_links() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     let mut visited = HashSet::new();
@@ -133,6 +136,48 @@ fn test_enqueue_discovered_adds_links() {
     assert!(urls.contains(&"https://example.com/page2"));
     // External link should be skipped due to same_origin=true
     assert!(!urls.contains(&"https://other.com/page"));
+}
+
+#[test]
+fn test_enqueue_discovered_respects_exclusion_rules() {
+    let html = r#"
+            <html><body>
+            <a href="/docs/page1">Docs</a>
+            <a href="/release/v1.0.0/">Release</a>
+            <a href="/blog/post?page=2">Blog</a>
+            </body></html>
+        "#;
+    let base_url = Url::parse("https://example.com").unwrap();
+    let opts = CrawlOptions {
+        url: "https://example.com".to_string(),
+        seed_urls: vec![],
+        max_depth: Some(2),
+        max_pages: Some(10),
+        max_discovered_urls: None,
+        format: ContentFormat::Markdown,
+        respect_robots: false,
+        requests_per_second: 100.0,
+        same_origin: true,
+        timeout_secs: 5,
+        use_sitemap: false,
+        settle_ms: 2000,
+        language_policy: Default::default(),
+        url_rules: UrlRules::new(["/release/", "re:page="]).unwrap(),
+        outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
+    };
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    visited.insert("https://example.com/".to_string());
+
+    enqueue_discovered(html, 0, &base_url, &opts, &mut visited, &mut queue);
+
+    // Only the unexcluded link is enqueued; the literal and regex rules both
+    // dropped their targets before the visited/cap checks.
+    let urls: Vec<_> = queue.iter().map(|(u, _)| u.as_str()).collect();
+    assert_eq!(urls, vec!["https://example.com/docs/page1"]);
+    // Excluded URLs are not marked visited, so relaxing a rule later still
+    // lets them be discovered.
+    assert!(!visited.contains("https://example.com/release/v1.0.0/"));
 }
 
 #[test]
@@ -157,6 +202,7 @@ fn test_enqueue_discovered_allows_external_when_same_origin_false() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     let mut visited = HashSet::new();
@@ -187,6 +233,7 @@ fn test_enqueue_discovered_respects_max_depth() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     let mut visited = HashSet::new();
@@ -221,6 +268,7 @@ fn test_enqueue_discovered_deduplicates() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
     let mut visited = HashSet::new();
@@ -326,6 +374,7 @@ fn test_build_queue_without_sitemap() {
         use_sitemap: false,
         settle_ms: 2000,
         language_policy: Default::default(),
+        url_rules: Default::default(),
         outputs: vec![std::sync::Arc::new(output::StdoutOutput)],
     };
 
