@@ -156,6 +156,18 @@ pub enum Commands {
         /// time, so excluded URLs are never fetched.
         #[arg(long, value_name = "PATTERN")]
         exclude: Vec<String>,
+
+        #[cfg(feature = "surrealdb")]
+        #[arg(long)]
+        retry_group: Option<String>,
+
+        #[cfg(feature = "surrealdb")]
+        #[arg(long)]
+        retry_category: Option<String>,
+
+        #[cfg(feature = "surrealdb")]
+        #[arg(long, default_value_t = 50)]
+        retry_limit: usize,
     },
 
     /// Import crawl data into SurrealDB
@@ -206,6 +218,44 @@ pub enum DbCommands {
     Status {
         /// Group name
         group: String,
+    },
+
+    Audit {
+        group: String,
+
+        #[arg(short, long, default_value_t = 20)]
+        limit: usize,
+
+        #[arg(short, long, default_value = "markdown")]
+        format: OutputFormat,
+
+        #[arg(long)]
+        failure_urls: bool,
+
+        #[arg(long)]
+        failure_category: Option<String>,
+
+        #[arg(long)]
+        emit_config: bool,
+
+        #[arg(long)]
+        domain: Option<String>,
+
+        #[arg(long)]
+        include_review_rules: bool,
+    },
+
+    RetryUrls {
+        group: String,
+
+        #[arg(long)]
+        category: String,
+
+        #[arg(short, long, default_value_t = 50)]
+        limit: usize,
+
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
     },
 
     /// Full-text search (BM25) over a group or all groups

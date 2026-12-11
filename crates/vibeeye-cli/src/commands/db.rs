@@ -2,7 +2,7 @@
 
 #[cfg(any(feature = "surrealdb", feature = "embeddings"))]
 use anyhow::Result;
-#[cfg(feature = "embeddings")]
+#[cfg(any(feature = "surrealdb", feature = "embeddings"))]
 use std::path::PathBuf;
 
 #[cfg(feature = "surrealdb")]
@@ -60,6 +60,37 @@ pub(super) async fn db_command(command: DbCommands) -> Result<()> {
     match command {
         DbCommands::List => db_list(&client).await,
         DbCommands::Status { group } => db_status(&client, &group).await,
+        DbCommands::Audit {
+            group,
+            limit,
+            format,
+            failure_urls,
+            failure_category,
+            emit_config,
+            domain,
+            include_review_rules,
+        } => {
+            db_audit(
+                &client,
+                &group,
+                AuditCommandOptions {
+                    limit,
+                    format,
+                    failure_urls,
+                    failure_category,
+                    emit_config,
+                    domain,
+                    include_review_rules,
+                },
+            )
+            .await
+        }
+        DbCommands::RetryUrls {
+            group,
+            category,
+            limit,
+            output,
+        } => db_retry_urls(&client, &group, &category, limit, output).await,
         DbCommands::Query {
             query,
             group,
@@ -104,6 +135,253 @@ async fn db_status(client: &vibeeye_app::db::DbClient, group: &str) -> Result<()
         "{}",
         format_value(&serde_json::to_value(&stats)?, OutputFormat::Json)
     );
+    Ok(())
+}
+
+#[cfg(feature = "surrealdb")]
+struct AuditCommandOptions {
+    limit: usize,
+    format: OutputFormat,
+    failure_urls: bool,
+    failure_category: Option<String>,
+    emit_config: bool,
+    domain: Option<String>,
+    include_review_rules: bool,
+}
+
+#[cfg(feature = "surrealdb")]
+async fn db_audit(
+    client: &vibeeye_app::db::DbClient,
+    group: &str,
+    command: AuditCommandOptions,
+) -> Result<()> {
+    let options = vibeeye_app::db::audit::AuditOptions {
+        limit: command.limit,
+        include_failure_urls: command.failure_urls,
+        failure_category: command.failure_category,
+    };
+    let report = vibeeye_app::db::audit::audit_group(client, group, &options).await?;
+    if command.emit_config {
+        print!(
+            "{}",
+            vibeeye_app::db::audit::config::config_snippet(
+                &report,
+                command.domain.as_deref(),
+                command.include_review_rules,
+            )
+        );
+        return Ok(());
+    }
+    println!("{}", format_audit(&report, command.format)?);
+    Ok(())
+}
+
+#[cfg(feature = "surrealdb")]
+fn format_audit(
+    report: &vibeeye_app::db::audit::AuditReport,
+    format: OutputFormat,
+) -> Result<String> {
+    match format {
+        OutputFormat::Json => Ok(serde_json::to_string_pretty(report)?),
+        OutputFormat::Table => Ok(format_audit_table(report)),
+        OutputFormat::Markdown => Ok(format_audit_markdown(report)),
+    }
+}
+
+#[cfg(feature = "surrealdb")]
+fn format_audit_markdown(report: &vibeeye_app::db::audit::AuditReport) -> String {
+    let mut output = format!(
+        "# Audit: {}\n\n**Corpus:** {} pages · {} chunks · {} crawl URLs · {} discovered edges\n\n**Integrity:** {} pages without chunks · {} orphan chunks\n",
+        report.group,
+        report.page_count,
+        report.chunk_count,
+        report.crawl_url_count,
+        report.discovered_count,
+        report.pages_without_chunks,
+        report.orphan_chunk_count
+    );
+    output.push_str(&format!(
+        "\n## Actionable ({})\n\n",
+        report.actionable_count
+    ));
+    if report.actionable.is_empty() {
+        output.push_str("No actionable findings.\n");
+    } else {
+        output.push_str("| Priority | Family | Stored pages | Chunks | Rejected URLs | Action | Fallback rules |\n|---|---|---:|---:|---:|---|---|\n");
+        for finding in &report.actionable {
+            output.push_str(&format!(
+                "| {} | `{}` | {} | {} | {} | {} | {} |\n",
+                priority(finding.score),
+                markdown_cell(&finding.label),
+                finding.stored_page_count,
+                finding.stored_chunk_count,
+                finding.rejected_url_count,
+                markdown_cell(&finding.recommended_action),
+                markdown_cell(&rules_text(&finding.suggested_rules))
+            ));
+        }
+        if report.actionable_count > report.actionable.len() {
+            output.push_str(&format!(
+                "\nShowing {} of {} actionable findings.\n",
+                report.actionable.len(),
+                report.actionable_count
+            ));
+        }
+    }
+    if !report.already_handled.is_empty() {
+        output.push_str("\n## Already handled\n\n| Category | URLs | Note |\n|---|---:|---|\n");
+        for group in &report.already_handled {
+            output.push_str(&format!(
+                "| {} | {} | {} |\n",
+                markdown_cell(&group.category),
+                group.url_count,
+                markdown_cell(&group.note)
+            ));
+        }
+    }
+    if !report.diagnostics.is_empty() {
+        output.push_str("\n## Diagnostics\n\n| Category | URLs | Stored pages | Segments | Note |\n|---|---:|---:|---|---|\n");
+        for group in &report.diagnostics {
+            output.push_str(&format!(
+                "| {} | {} | {} | {} | {} |\n",
+                markdown_cell(&group.category),
+                group.url_count,
+                group.stored_page_count,
+                markdown_cell(&segment_summary(group)),
+                markdown_cell(&group.note)
+            ));
+        }
+    }
+    for group in report
+        .already_handled
+        .iter()
+        .chain(report.diagnostics.iter())
+    {
+        if group.urls.is_empty() {
+            continue;
+        }
+        output.push_str(&format!("\n### {} URLs\n\n", group.category));
+        for url in &group.urls {
+            output.push_str(&format!("- `{url}`\n"));
+        }
+    }
+    output
+}
+
+#[cfg(feature = "surrealdb")]
+fn format_audit_table(report: &vibeeye_app::db::audit::AuditReport) -> String {
+    let mut table = comfy_table::Table::new();
+    table.set_header(vec![
+        "section", "name", "stored", "rejected", "chunks", "action", "rules",
+    ]);
+    for finding in &report.actionable {
+        table.add_row(vec![
+            "actionable".to_string(),
+            finding.label.clone(),
+            finding.stored_page_count.to_string(),
+            finding.rejected_url_count.to_string(),
+            finding.stored_chunk_count.to_string(),
+            finding.recommended_action.clone(),
+            rules_text(&finding.suggested_rules),
+        ]);
+    }
+    for group in &report.already_handled {
+        table.add_row(vec![
+            "handled".to_string(),
+            group.category.clone(),
+            group.stored_page_count.to_string(),
+            group.url_count.to_string(),
+            "0".to_string(),
+            group.note.clone(),
+            String::new(),
+        ]);
+    }
+    for group in &report.diagnostics {
+        table.add_row(vec![
+            "diagnostic".to_string(),
+            group.category.clone(),
+            group.stored_page_count.to_string(),
+            group.url_count.to_string(),
+            "0".to_string(),
+            group.note.clone(),
+            segment_summary(group),
+        ]);
+    }
+    format!(
+        "group={} pages={} chunks={} urls={} edges={} actionable={}\n{}",
+        report.group,
+        report.page_count,
+        report.chunk_count,
+        report.crawl_url_count,
+        report.discovered_count,
+        report.actionable_count,
+        table
+    )
+}
+
+#[cfg(feature = "surrealdb")]
+fn priority(score: u32) -> &'static str {
+    if score >= 80 {
+        "high"
+    } else if score >= 60 {
+        "medium"
+    } else {
+        "low"
+    }
+}
+
+#[cfg(feature = "surrealdb")]
+fn rules_text(rules: &[String]) -> String {
+    if rules.is_empty() {
+        "—".to_string()
+    } else {
+        rules.join(", ")
+    }
+}
+
+#[cfg(feature = "surrealdb")]
+fn segment_summary(group: &vibeeye_app::db::audit::AuditGroup) -> String {
+    let shown: Vec<String> = group
+        .segments
+        .iter()
+        .take(3)
+        .map(|segment| format!("{} ({})", segment.label, segment.url_count))
+        .collect();
+    let remainder = group.segments.len().saturating_sub(3);
+    if remainder == 0 {
+        shown.join("; ")
+    } else {
+        format!("{}; +{} more", shown.join("; "), remainder)
+    }
+}
+
+#[cfg(feature = "surrealdb")]
+fn markdown_cell(value: &str) -> String {
+    value.replace('|', "\\|").replace('\n', " ")
+}
+
+#[cfg(feature = "surrealdb")]
+async fn db_retry_urls(
+    client: &vibeeye_app::db::DbClient,
+    group: &str,
+    category: &str,
+    limit: usize,
+    output: Option<PathBuf>,
+) -> Result<()> {
+    let rows = vibeeye_app::db::retry::retry_urls(client, group, category, limit).await?;
+    let mut text = rows
+        .iter()
+        .map(|row| row.url.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    if let Some(path) = output {
+        std::fs::write(&path, text)?;
+    } else {
+        print!("{text}");
+    }
     Ok(())
 }
 

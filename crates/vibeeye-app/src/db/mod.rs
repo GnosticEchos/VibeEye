@@ -3,8 +3,10 @@
 //! Feature-gated behind `surrealdb`. All operations use a single database
 //! with a `group` field for logical crawl isolation.
 
+pub mod audit;
 pub mod client;
 mod commands;
+mod failures;
 #[cfg(feature = "embeddings")]
 mod expansion;
 pub mod export;
@@ -14,6 +16,7 @@ pub mod migrations;
 pub mod models;
 pub mod output;
 mod queries;
+pub mod retry;
 pub mod schema;
 mod search;
 #[cfg(feature = "embeddings")]

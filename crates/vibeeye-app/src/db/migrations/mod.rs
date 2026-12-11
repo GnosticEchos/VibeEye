@@ -34,6 +34,14 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "011_schema_alignment",
         include_str!("011_schema_alignment.surql"),
     ),
+    (
+        "012_crawl_url_attempts",
+        include_str!("012_crawl_url_attempts.surql"),
+    ),
+    (
+        "013_crawl_url_attempt_requested_url",
+        include_str!("013_crawl_url_attempt_requested_url.surql"),
+    ),
 ];
 
 /// Run all pending migrations in order.
@@ -100,7 +108,10 @@ mod tests {
             .await?;
         run_all(&db).await?;
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "011_schema_alignment");
+        assert_eq!(
+            get_version(&db).await?,
+            "013_crawl_url_attempt_requested_url"
+        );
         Ok(())
     }
 
@@ -123,7 +134,10 @@ mod tests {
         assert_eq!(get_version(&db).await?, "", "legacy DB has no version");
 
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "011_schema_alignment");
+        assert_eq!(
+            get_version(&db).await?,
+            "013_crawl_url_attempt_requested_url"
+        );
         Ok(())
     }
 

@@ -153,7 +153,13 @@ impl DbClient {
         Ok(())
     }
 
-    /// Record attempted URLs (success and failure) in `crawl_url`.
+    pub async fn delete_crawl_url(&self, group: &str, url: &str) -> Result<()> {
+        let id = super::ids::crawl_url_id(group, url);
+        let response = self.query("DELETE $id").bind(("id", id)).await?;
+        response.check()?;
+        Ok(())
+    }
+
     /// Every attempted URL gets a durable record with diagnostics.
     pub async fn upsert_crawl_urls(
         &self,
@@ -171,7 +177,11 @@ impl DbClient {
                 "UPSERT $id{i} SET `group` = $group{i}, url = $url{i}, \
                  depth = $depth{i}, http_status = $status{i}, error = $error{i}, \
                  backend = $backend{i}, index_status = $index_status{i}, \
-                 page = $page{i}, job = $job{i}, last_seen = time::now()"
+                 page = $page{i}, job = $job{i}, last_seen = time::now(); \
+                 CREATE crawl_url_attempt:ulid() SET `group` = $group{i}, url = $url{i}, \
+                 requested_url = $requested_url{i}, depth = $depth{i}, http_status = $status{i}, \
+                 error = $error{i}, backend = $backend{i}, index_status = $index_status{i}, \
+                 page = $page{i}, job = $job{i}, attempted_at = time::now()"
             ));
         }
         let sql = statements.join(";");
@@ -182,6 +192,10 @@ impl DbClient {
                 .bind((format!("id{i}"), super::ids::crawl_url_id(group, &r.url)))
                 .bind((format!("group{i}"), group.to_string()))
                 .bind((format!("url{i}"), r.url.clone()))
+                .bind((
+                    format!("requested_url{i}"),
+                    (!r.requested_url.is_empty()).then(|| r.requested_url.clone()),
+                ))
                 .bind((format!("depth{i}"), r.depth as i64))
                 .bind((format!("status{i}"), r.http_status.map(|s| s as i64)))
                 .bind((format!("error{i}"), r.error.clone()))

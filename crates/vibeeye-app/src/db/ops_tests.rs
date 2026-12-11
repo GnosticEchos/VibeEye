@@ -228,11 +228,19 @@ async fn test_reset_group_clears_observability_tables() -> Result<()> {
         rows[0]["count"].as_u64().unwrap_or(0)
     }
     assert_eq!(table_count(&db, "crawl_url").await, 1);
+    assert_eq!(table_count(&db, "crawl_url_attempt").await, 1);
     assert_eq!(table_count(&db, "crawl_job").await, 1);
 
     db.reset_group("blog").await?;
 
-    for table in ["page", "chunk", "discovered", "crawl_url", "crawl_job"] {
+    for table in [
+        "page",
+        "chunk",
+        "discovered",
+        "crawl_url_attempt",
+        "crawl_url",
+        "crawl_job",
+    ] {
         assert_eq!(
             table_count(&db, table).await,
             0,

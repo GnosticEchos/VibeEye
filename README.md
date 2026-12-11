@@ -97,7 +97,7 @@ cargo build --release --features "surrealdb embeddings"
 | Feature | Adds | Notes |
 |---------|------|-------|
 | `servo` | Browser engine (default) | Required for JS rendering |
-| `surrealdb` | Persistence + `db query` | Also `db list/status/reset/import/export` |
+| `surrealdb` | Persistence + `db query` | Also `db list/status/audit/retry-urls/reset/import/export` |
 | `embeddings` | Embedding pipeline, `db vector` / `db hybrid` | Needs a provider (endpoint or fastembed) |
 | `fastembed-embed` | In-process CPU embeddings | Implies `embeddings`; downloads weights on first use |
 | `xberg-extract` | PDF/Office/spreadsheet/archive text extraction | Toolchain 1.99+; no OCR |
@@ -233,6 +233,11 @@ Like `crawl` but no link discovery — processes exactly the URLs you provide. U
 ```bash
 vibe-eye db list                                          # List all crawl groups
 vibe-eye db status <group>                                # Page/chunk counts for a group
+vibe-eye db audit <group>                                  # Compact Markdown corpus audit
+vibe-eye db audit <group> -l 200 -f json                  # Detailed audit report
+vibe-eye db audit <group> --emit-config --domain example.com
+vibe-eye db audit <group> --failure-category bot-challenge --failure-urls
+vibe-eye db retry-urls <group> --category bot-challenge -l 50
 vibe-eye db query "<query>" -g <group> -l 10 -f json     # BM25 full-text search
 vibe-eye db vector "<query>" -g <group> -l 10 -f json    # Vector similarity search
 vibe-eye db hybrid "<query>" -g <group> -l 10 -f json    # Hybrid search (BM25 + vector)
@@ -240,7 +245,7 @@ vibe-eye db reset <group>                                 # Delete all data for 
 vibe-eye db reset-all                                     # Delete everything
 ```
 
-**Output formats** (for query/vector/hybrid): `json`, `table`, `markdown`
+**Output formats** (for audit/query/vector/hybrid): `json`, `table`, `markdown`. Audit defaults to `markdown`; search commands default to `json`.
 
 **Search types:**
 
@@ -435,6 +440,56 @@ exclude = ["/release/"]               # repeat site: remembered
 - **Seeds are exempt** — a seed you pass explicitly is crawled even if it matches (a warning is logged), so an over-broad rule can't silently produce an empty crawl.
 - **Invalid patterns fail fast** — a bad glob/regex aborts before the crawl starts rather than silently over- or under-filtering.
 - The `--engine spider` driver applies rules after its fetch (spider exposes only an exact-URL blacklist), so excluded pages still cost one request there.
+
+### Corpus audit
+
+`db audit` is a read-only Phase 2 report for finding noisy URL families before changing crawl rules. Markdown is the default so the report stays compact; JSON retains the full findings and signals:
+
+```bash
+vibe-eye db audit tauri_app
+vibe-eye db audit tauri_app -l 200 -f json
+vibe-eye db audit tauri_app --failure-category bot-challenge --failure-urls
+```
+
+The report separates:
+
+- **Actionable** findings: stored pages or chunks that may need a policy change or exclusion rule.
+- **Already handled**: failures rejected by an existing policy, such as the language gate. These do not receive redundant rules.
+- **Diagnostics**: crawler/validator failures such as bot challenges and 404s. These do not become exclusion candidates.
+
+Actionable findings include stored-page, stored-chunk, and rejected-URL counts, a recommended action, and optional fallback rules in the same `exclude` syntax documented above. Failure URL lists are opt-in with `--failure-urls`; `--failure-category` limits the diagnostic output to one category.
+
+The command only reads `page`, `chunk`, `crawl_url`, and `discovered`; it does not delete rows, apply rules, or change crawler configuration. Suggested rules are validated but remain advisory.
+
+### Audit config snippets
+
+`--emit-config` prints a TOML snippet grouped by scope. Without `--domain`, rules are emitted under exact `[subdomain."host"]` tables. With `--domain`, rules shared by that domain and its subdomains are emitted under `[domain."domain"]`:
+
+```bash
+vibe-eye db audit tauri_app --emit-config --domain tauri.app
+vibe-eye db audit tauri_app --emit-config --domain tauri.app --include-review-rules
+```
+
+Only fallback rules are emitted by default. Broad segment, template, and asset suggestions require `--include-review-rules`. The output is a snippet to merge into existing `exclude` arrays; it never edits the config file.
+
+### Retry URLs
+
+`db retry-urls` is a read-only selector for failed `crawl_url` rows:
+
+```bash
+vibe-eye db retry-urls tauri_app --category bot-challenge -l 50
+vibe-eye db retry-urls tauri_app --category bot-challenge -l 50 -o retry.txt
+```
+
+The integrated retry crawl uses the selected URLs as explicit seeds, disables sitemap/link expansion, and records a new attempt:
+
+```bash
+vibe-eye crawl --config ~/.config/vibe-eye/crawl.toml \
+  --retry-group tauri_app --retry-category bot-challenge --retry-limit 50 \
+  --surrealdb --embed https://tauri.app/
+```
+
+Language-policy failures cannot be retried. Every crawl attempt is retained in `crawl_url_attempt`, including requested and final URLs, so a successful retry does not erase the original failure diagnostics. Redirect ghosts are removed from current `crawl_url` state while remaining in attempt history.
 
 ### Environment variables
 

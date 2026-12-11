@@ -5,7 +5,7 @@
 ```mermaid
 flowchart TB
     subgraph CLI["CLI (vibe-eye)"]
-        A1[crawl] --> A2[db list/status/query]
+        A1[crawl] --> A2[db list/status/audit/retry-urls/query]
         A3[navigate/snapshot/extract]
     end
 

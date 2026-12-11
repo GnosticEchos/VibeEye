@@ -10,6 +10,8 @@ use vibeeye_core::ContentFormat;
 
 use super::clean_exit;
 #[cfg(feature = "surrealdb")]
+use super::crawl_retry::{apply_retry_options, load_retry_urls};
+#[cfg(feature = "surrealdb")]
 use super::db_url;
 
 #[allow(clippy::too_many_arguments)]
@@ -33,6 +35,9 @@ pub(super) async fn crawl_command(
     devtools: bool,
     engine: Option<String>,
     exclude: Vec<String>,
+    #[cfg(feature = "surrealdb")] retry_group: Option<String>,
+    #[cfg(feature = "surrealdb")] retry_category: Option<String>,
+    #[cfg(feature = "surrealdb")] retry_limit: usize,
 ) -> Result<()> {
     if devtools {
         // SAFETY: called before any threads are spawned (engine starts after this)
@@ -40,8 +45,19 @@ pub(super) async fn crawl_command(
     }
     tracing::debug!(%url, "crawl command");
 
-    let (_config, profile) = load_profile(config_path.as_deref(), &url)?;
+    let (_config, mut profile) = load_profile(config_path.as_deref(), &url)?;
     let content_format = resolve_content_format(format.as_deref(), profile.format.as_deref())?;
+
+    #[cfg(feature = "surrealdb")]
+    let retry_urls = load_retry_urls(
+        &mut profile,
+        retry_group,
+        retry_category,
+        retry_limit,
+        surrealdb,
+        urls_file.is_some(),
+    )
+    .await?;
 
     // Exclusion rules: config (union across global/domain/subdomain) plus any
     // --exclude flags. Compiled up front so a bad pattern fails before the
@@ -63,6 +79,17 @@ pub(super) async fn crawl_command(
         return Err(anyhow::anyhow!("--embed requires --surrealdb"));
     }
 
+    #[cfg(feature = "surrealdb")]
+    let seed_urls = if retry_urls.is_empty() {
+        if let Some(ref path) = urls_file {
+            read_seed_urls(path)?
+        } else {
+            vec![]
+        }
+    } else {
+        retry_urls.clone()
+    };
+    #[cfg(not(feature = "surrealdb"))]
     let seed_urls = if let Some(ref path) = urls_file {
         read_seed_urls(path)?
     } else {
@@ -70,7 +97,16 @@ pub(super) async fn crawl_command(
     };
 
     #[cfg(feature = "surrealdb")]
-    let surreal_output = setup_surreal_output(surrealdb, &profile, &url).await?;
+    let crawl_url = if retry_urls.is_empty() {
+        url.clone()
+    } else {
+        retry_urls[0].clone()
+    };
+    #[cfg(not(feature = "surrealdb"))]
+    let crawl_url = url.clone();
+
+    #[cfg(feature = "surrealdb")]
+    let surreal_output = setup_surreal_output(surrealdb, &profile, &crawl_url).await?;
     #[cfg(feature = "surrealdb")]
     let summary_output = surreal_output.clone();
 
@@ -79,8 +115,8 @@ pub(super) async fn crawl_command(
         None | Some("servo") => {}
         #[cfg(feature = "spider-crawl")]
         Some("spider") => {
-            let opts = build_crawl_options(
-                url,
+            let mut opts = build_crawl_options(
+                crawl_url,
                 seed_urls,
                 max_depth,
                 max_pages,
@@ -100,6 +136,8 @@ pub(super) async fn crawl_command(
                 embed,
                 url_rules,
             );
+            #[cfg(feature = "surrealdb")]
+            apply_retry_options(&mut opts, &retry_urls);
             vibeeye_app::crawl::spider_driver::run(opts).await?;
             #[cfg(feature = "surrealdb")]
             if let Some(output) = &summary_output {
@@ -120,8 +158,8 @@ pub(super) async fn crawl_command(
         }
     }
 
-    let opts = build_crawl_options(
-        url,
+    let mut opts = build_crawl_options(
+        crawl_url,
         seed_urls,
         max_depth,
         max_pages,
@@ -141,6 +179,8 @@ pub(super) async fn crawl_command(
         embed,
         url_rules,
     );
+    #[cfg(feature = "surrealdb")]
+    apply_retry_options(&mut opts, &retry_urls);
 
     crawl::run(opts).await?;
     #[cfg(feature = "surrealdb")]
@@ -399,55 +439,5 @@ async fn setup_surreal_output(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use vibeeye_app::config::CrawlProfile;
-    use vibeeye_core::ContentFormat;
-
-    #[test]
-    fn test_unknown_format_errors() {
-        assert!(resolve_content_format(Some("xml"), None).is_err());
-        assert!(resolve_content_format(Some("markdown"), None).is_ok());
-        assert!(resolve_content_format(None, Some("pdf")).is_err());
-        assert!(resolve_content_format(None, None).is_ok());
-    }
-
-    // ── build_outputs tests ─────────────────────────────────────────────
-
-    fn call_build_outputs(
-        format: ContentFormat,
-        output: Option<PathBuf>,
-        profile: &CrawlProfile,
-    ) -> Vec<std::sync::Arc<dyn vibeeye_app::crawl::output::CrawlOutput>> {
-        #[cfg(feature = "surrealdb")]
-        return build_outputs(format, output, None, profile, None, false);
-        #[cfg(not(feature = "surrealdb"))]
-        return build_outputs(format, output, None, profile);
-    }
-
-    #[test]
-    fn test_build_outputs_stdout_fallback() {
-        let outputs = call_build_outputs(ContentFormat::Markdown, None, &CrawlProfile::default());
-        assert_eq!(outputs.len(), 1);
-    }
-
-    #[test]
-    fn test_build_outputs_directory() {
-        let outputs = call_build_outputs(
-            ContentFormat::Html,
-            Some(PathBuf::from("/tmp/out")),
-            &CrawlProfile::default(),
-        );
-        assert_eq!(outputs.len(), 1);
-    }
-
-    #[test]
-    fn test_build_outputs_profile_dir_fallback() {
-        let profile = CrawlProfile {
-            output: Some("/tmp/profile_out".to_string()),
-            ..Default::default()
-        };
-        let outputs = call_build_outputs(ContentFormat::Text, None, &profile);
-        assert_eq!(outputs.len(), 1);
-    }
-}
+#[path = "crawl_tests.rs"]
+mod tests;

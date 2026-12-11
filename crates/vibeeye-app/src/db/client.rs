@@ -82,7 +82,14 @@ impl DbClient {
     /// failure is safe (deletes are idempotent).
     pub async fn reset_group(&self, group: &str) -> Result<()> {
         const BATCH: i64 = 5000;
-        for table in ["chunk", "discovered", "crawl_url", "page", "crawl_job"] {
+        for table in [
+            "chunk",
+            "discovered",
+            "crawl_url_attempt",
+            "crawl_url",
+            "page",
+            "crawl_job",
+        ] {
             // Compound-ID tables scan a primary-key prefix range; discovered
             // and crawl_job keep their indexed group filter.
             let source = match table {
@@ -130,6 +137,7 @@ impl DbClient {
             "REMOVE TABLE IF EXISTS discovered",
             "REMOVE TABLE IF EXISTS chunk",
             "REMOVE TABLE IF EXISTS crawl_url",
+            "REMOVE TABLE IF EXISTS crawl_url_attempt",
             "REMOVE TABLE IF EXISTS crawl_job",
             "REMOVE TABLE IF EXISTS db_metadata",
             // SurrealKit catalog: clear stale entity/rollout/seed bookkeeping

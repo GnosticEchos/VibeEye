@@ -11,6 +11,7 @@ use vibeeye_app::tools::{ExtractInput, ExtractTool, SnapshotInput, SnapshotTool}
 use crate::cli::Commands;
 
 mod crawl;
+mod crawl_retry;
 mod db;
 
 use crawl::{batch_command, crawl_command};
@@ -68,6 +69,12 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
             devtools,
             engine,
             exclude,
+            #[cfg(feature = "surrealdb")]
+            retry_group,
+            #[cfg(feature = "surrealdb")]
+            retry_category,
+            #[cfg(feature = "surrealdb")]
+            retry_limit,
         } => {
             crawl_command(
                 url,
@@ -91,6 +98,12 @@ async fn handle_complex_command(command: Commands) -> Result<()> {
                 devtools,
                 engine,
                 exclude,
+                #[cfg(feature = "surrealdb")]
+                retry_group,
+                #[cfg(feature = "surrealdb")]
+                retry_category,
+                #[cfg(feature = "surrealdb")]
+                retry_limit,
             )
             .await
         }
