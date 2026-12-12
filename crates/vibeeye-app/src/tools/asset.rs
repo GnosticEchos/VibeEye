@@ -27,7 +27,11 @@ const MAX_TOTAL_CHARS: usize = 2_000_000;
 /// `mime` is the probed Content-Type essence; `url` supplies a filename hint
 /// for xberg's MIME detection and a fallback title.
 pub(crate) async fn extract_asset(bytes: Vec<u8>, mime: &str, url: &str) -> Result<ExtractedAsset> {
-    let filename = url.rsplit('/').next().filter(|s| !s.is_empty()).map(str::to_string);
+    let filename = url
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let input = xberg::ExtractInput::from_bytes(bytes, mime, filename.clone());
     let config = xberg::ExtractionConfig::default();
     let output = xberg::extract(input, &config)
@@ -122,6 +126,9 @@ mod tests {
             .await
             .expect("zip extraction");
         // Archive members are emitted under their path as a heading.
-        assert!(asset.content.contains("## "), "archive member heading missing");
+        assert!(
+            asset.content.contains("## "),
+            "archive member heading missing"
+        );
     }
 }

@@ -312,7 +312,6 @@ impl DbClient {
             };
             hr.heading_path = clean_heading_path(hr.heading_path);
             hr.bm25_score = bm25_scores.get(&hr.page_url).copied();
-            hr.vector_distance = Some(hr.vector_distance.unwrap_or(0.0));
             if let Some(pid) = page_id_from_row(v) {
                 keys.push((hr.page_url.clone(), hr.chunk_index, pid));
             }
@@ -353,7 +352,7 @@ impl DbClient {
             format!(" AND {}", additional_conditions.join(" AND "))
         };
         format!(
-            "SELECT page.url AS page_url, page.title AS page_title,
+            "SELECT page AS page_id, page.url AS page_url, page.title AS page_title,
              page.`group` AS page_group, page.crawled_at AS crawled_at,
              chunk_text, heading_path, chunk_index,
              vector::distance::knn() AS {alias}
@@ -371,9 +370,7 @@ impl DbClient {
         limit: usize,
         page_ids: Option<Vec<surrealdb::types::RecordId>>,
     ) -> Result<Vec<serde_json::Value>> {
-        // EF (search effort) - higher = more accurate but slower
-        // 40 is a good default; 17 is fast but may miss results
-        let ef = 40;
+        let ef = limit.max(40);
 
         let mut conditions = Vec::new();
         // page:[group, url] IDs already scope to the group; adding
@@ -385,11 +382,6 @@ impl DbClient {
         }
 
         let sql = Self::knn_chunk_sql(limit, ef, "vector_distance", &conditions);
-        // Always carry the page record ID for ID-keyed assembly.
-        let sql = sql.replace(
-            "SELECT page.url AS page_url,",
-            "SELECT page AS page_id, page.url AS page_url,",
-        );
 
         let mut q = self.query(&sql).bind(("embedding", embedding.to_vec()));
         if let Some(g) = group {

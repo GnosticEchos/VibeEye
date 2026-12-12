@@ -204,7 +204,7 @@ impl VibeEyeMcp {
         text_result(&serde_json::json!({
             "status": "needs_cli",
             "reason": "Destructive database operations are CLI-only. This prevents accidental or agent-initiated data loss.",
-            "suggested_cli": "vibe-eye db reset-all",
+            "suggested_cli": "vibe-eye db reset-all --yes",
         }))
     }
 }

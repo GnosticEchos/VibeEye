@@ -4,23 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use servo::{Servo, WebView};
-use tracing::{debug, trace, warn};
+use tracing::trace;
 
 use crate::{Error, Result};
-
-/// Spin the event loop until the webview reports `LoadStatus::Complete`.
-pub fn wait_for_load(servo: &Servo, webview: &WebView) {
-    let start = Instant::now();
-    while webview.load_status() != servo::LoadStatus::Complete {
-        if start.elapsed() > Duration::from_secs(15) {
-            warn!("page load timed out after 15s");
-            break;
-        }
-        servo.spin_event_loop();
-        std::thread::yield_now();
-    }
-    debug!("page load complete");
-}
 
 /// Evaluate a JavaScript snippet on the Servo engine thread and wait for the
 /// callback, with a configurable timeout.  DRY helper used by `extract_html`,

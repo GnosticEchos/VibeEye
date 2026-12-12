@@ -47,7 +47,7 @@ LLM agents are only as good as the information they can access. VibeEye bridges 
 - **Hybrid search** — BM25 keyword search, k-NN vector similarity, or two-phase hybrid (BM25 pre-filter → vector rerank with context expansion).
 - **Embedding-optional** — All extraction and crawling works without SurrealDB or an embedding server. Just `cargo build --release` and go.
 - **Multi-endpoint embedding** — Round-robin load balancing across multiple embedding servers (Ollama, llama.cpp, FLM NPU).
-- **MCP server** — Expose 13 tools to MCP-compatible agents via stdio transport.
+- **MCP server** — Expose 12 tools to MCP-compatible agents via stdio transport (10 without embeddings).
 - **Batch processing** — Fetch a list of URLs in parallel without BFS link discovery.
 - **Configurable output** — Stdout (JSON Lines), directory (files + manifest), or SurrealDB — or all three simultaneously.
 - **Help-tree introspection** — `--help-tree` generates a machine-readable JSON capability map for autonomous agents.
@@ -189,7 +189,7 @@ Options:
   -o, --output <DIR>          Directory output (files + manifest.json)
   --urls-file <FILE>          Additional seed URLs (one per line; `-` for stdin)
   --output-urls <FILE>        Append discovered URLs to a text file
-  --respect-robots <bool>     Respect robots.txt (default: false)
+  --respect-robots <bool>     Respect robots.txt (default: true)
   --requests-per-second <N>   Rate limit per host (default: 2.0)
   --same-origin <bool>        Stay on same origin (default: true)
   --timeout <SECONDS>         Per-page timeout (default: 15)
@@ -242,7 +242,7 @@ vibe-eye db query "<query>" -g <group> -l 10 -f json     # BM25 full-text search
 vibe-eye db vector "<query>" -g <group> -l 10 -f json    # Vector similarity search
 vibe-eye db hybrid "<query>" -g <group> -l 10 -f json    # Hybrid search (BM25 + vector)
 vibe-eye db reset <group>                                 # Delete all data for a group
-vibe-eye db reset-all                                     # Delete everything
+vibe-eye db reset-all --yes                              # Delete everything
 ```
 
 **Output formats** (for audit/query/vector/hybrid): `json`, `table`, `markdown`. Audit defaults to `markdown`; search commands default to `json`.
@@ -348,7 +348,7 @@ max_pages = 100
 format = "markdown"
 timeout = 15
 same_origin = true
-respect_robots = false
+respect_robots = true
 requests_per_second = 2.0
 sitemap = true
 
@@ -562,12 +562,9 @@ ensures vector queries only compare against chunks with matching dimensions:
 - **Dimension-scoped queries** — All `db vector` and `db hybrid` queries include a
   `dimensions = $dimension` filter, preventing `vector::similarity::cosine()` from
   crashing on mismatched vectors.
-- **Coexistence** — Chunks from different embedding models can coexist in the same
-  database without errors. Only chunks matching the active model's dimension are
-  searched.
-- **Changing models** — To switch models, just update the endpoint and model in
-  your config. Old chunks remain queryable until you re-crawl with `--embed`.
-  To re-embed everything, reset the group (`db reset <group>`) and re-crawl.
+- **Coexistence** — Same-dimension chunks can coexist, but vectors from incompatible
+  models are not semantically interchangeable. A dimension change is rejected because
+  the HNSW index is global; explicitly reset/reindex the affected data first.
 
 ---
 
@@ -581,7 +578,7 @@ ensures vector queries only compare against chunks with matching dimensions:
                        │
 ┌──────────────────────▼──────────────────────────────────┐
 │               MCP Server (vibeeye-mcp)                   │
-│   13 tools exposed to AI agents via stdio transport     │
+│   12 tools exposed to AI agents via stdio transport     │
 └──────────────────────┬──────────────────────────────────┘
                        │
 ┌──────────────────────▼──────────────────────────────────┐
@@ -642,15 +639,13 @@ Otherwise                  ──► Use raw HTML links (static site)
 | **vibeeye-core** | Domain types (`ContentFormat`, `Viewport`, `RenderedBuffer`, `VibeError`) | serde, thiserror, chrono |
 | **vibeeye-app** | Browser session, crawl engine, extraction, chunking, embeddings, SurrealDB client | Servo, surrealdb, scraper, tokio |
 | **vibeeye-cli** | `vibe-eye` binary with clap CLI + help-tree introspection | clap, comfy-table, indicatif |
-| **vibeeye-mcp** | MCP server exposing 13 tools via stdio transport | rust-mcp-sdk, schemars |
+| **vibeeye-mcp** | MCP server exposing 12 tools via stdio transport (10 without embeddings) | rust-mcp-sdk, schemars |
 
 ### Thin UI design pattern
 
 CLI and MCP are both thin wrappers around the same shared library (`vibeeye-app`).
-Every tool — `navigate`, `snapshot`, `extract`, `crawl`, `batch`, `db query` — is
-implemented once in `vibeeye-app` as a struct implementing the `Tool` trait. Both
-the CLI binary (`vibe-eye`) and the MCP server (`vibeeye-mcp`) import and call the
-same implementation:
+Browser tools use the shared `ToolRegistry`; database and embedding operations call
+the shared `DbClient` and embedding APIs directly.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -670,16 +665,16 @@ same implementation:
 └──────────────────┘   └────────────────────────┘
 ```
 
-**Interface parity is enforced by a test.** The [`parity_test`](crates/vibeeye-cli/tests/parity_test.rs)
-verifies that `vibe-eye --help-tree -f json` exposes the same tools with the same
-semantics as the `ToolRegistry` that powers the MCP `tools/list` endpoint. If a new
-tool is added to `vibeeye-app` without wiring it into both UIs, the test fails.
+**Browser-tool parity is enforced by a test.** The [`parity_test`](crates/vibeeye-cli/tests/parity_test.rs)
+verifies that `vibe-eye --help-tree -f json` maps the browser commands to the shared
+`ToolRegistry`. MCP's `tools/list` is generated by rmcp from its annotated methods;
+database and embedding tools call the shared app APIs directly.
 
 This means:
-- **Users get the same capabilities** whether they run `vibe-eye extract` at a terminal
-  or an AI agent calls `browser_extract` via MCP.
-- **One code path to maintain** — bug fixes, improvements, and new features land in
-  `vibeeye-app` and are immediately available from both interfaces.
+- **Shared implementation** — browser behavior and database/embedding operations live in
+  `vibeeye-app`, while each UI owns its transport and tool registration.
+- **One code path to maintain** — bug fixes and improvements land in `vibeeye-app` and
+  are available to both interfaces.
 - **Feature gates stay consistent** — the `surrealdb` and `embeddings` features gate
   the same code in CLI, MCP, and library builds.
 ---
@@ -864,7 +859,7 @@ vibeeye/
 │   │       ├── embed/            # Embedding providers (OpenAI-compatible HTTP + fastembed)
 │   │       └── tools/            # Browse/Snapshot/Extract, MIME routing, Magika sniff, xberg assets
 │   ├── vibeeye-cli/              # CLI binary with clap + help-tree introspection
-│   └── vibeeye-mcp/              # MCP server (13 tools over stdio)
+│   └── vibeeye-mcp/              # MCP server (12 tools over stdio)
 │
 ├── tests/                        # Integration tests
 ├── output_testing/               # Crawl output test data

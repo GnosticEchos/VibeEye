@@ -1,7 +1,7 @@
 //! WP07: Interface parity test.
 //!
-//! Verifies that CLI `--help-tree -f json` exposes the same tools as the
-//! shared `vibeeye_app::ToolRegistry` (which powers the MCP `tools/list`).
+//! Verifies that CLI `--help-tree -f json` exposes the browser commands
+//! mapped to the shared `vibeeye_app::ToolRegistry`.
 
 use std::collections::HashMap;
 
@@ -71,7 +71,7 @@ fn cli_help_tree_matches_tool_registry() {
         );
     }
 
-    // ToolRegistry should contain exactly the mapped tools (no orphaned MCP tools)
+    // ToolRegistry should contain exactly the mapped browser tools.
     assert_eq!(
         app_tools_map.len(),
         mapping.len(),

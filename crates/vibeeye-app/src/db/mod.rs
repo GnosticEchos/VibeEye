@@ -6,10 +6,10 @@
 pub mod audit;
 pub mod client;
 mod commands;
-mod failures;
 #[cfg(feature = "embeddings")]
 mod expansion;
 pub mod export;
+mod failures;
 pub mod ids;
 pub mod import;
 pub mod migrations;

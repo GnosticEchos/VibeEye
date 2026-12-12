@@ -28,7 +28,7 @@ impl Default for BrowserContext {
     fn default() -> Self {
         Self {
             viewport: Viewport::default(),
-            user_agent: "VibeEye/0.1.0 (Headless; Servo 0.1.0)".to_string(),
+            user_agent: "VibeEye/0.1.0 (Headless; Servo 0.9.0)".to_string(),
             is_headless: true,
         }
     }

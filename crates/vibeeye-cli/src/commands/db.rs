@@ -114,7 +114,7 @@ pub(super) async fn db_command(command: DbCommands) -> Result<()> {
             format,
         } => db_hybrid(&client, query, group, limit, bm25_limit, mode, format).await,
         DbCommands::Reset { group } => db_reset(&client, &group).await,
-        DbCommands::ResetAll => db_reset_all(&client).await,
+        DbCommands::ResetAll { yes } => db_reset_all(&client, yes).await,
     }
 }
 
@@ -435,7 +435,12 @@ async fn db_reset(client: &vibeeye_app::db::DbClient, group: &str) -> Result<()>
 }
 
 #[cfg(feature = "surrealdb")]
-async fn db_reset_all(client: &vibeeye_app::db::DbClient) -> Result<()> {
+async fn db_reset_all(client: &vibeeye_app::db::DbClient, yes: bool) -> Result<()> {
+    if !yes {
+        return Err(anyhow::anyhow!(
+            "db reset-all is destructive; pass --yes to confirm"
+        ));
+    }
     client.reset_all().await?;
     println!("Reset all groups");
     Ok(())
@@ -475,9 +480,19 @@ mod db_tests {
     }
 
     #[tokio::test]
+    async fn test_db_reset_all_requires_confirmation() -> Result<()> {
+        let client = setup_db().await?;
+        let error = db_reset_all(&client, false)
+            .await
+            .expect_err("reset-all must require confirmation");
+        assert!(error.to_string().contains("--yes"));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_db_reset_all_empty() -> Result<()> {
         let client = setup_db().await?;
-        db_reset_all(&client).await?;
+        db_reset_all(&client, true).await?;
         Ok(())
     }
 

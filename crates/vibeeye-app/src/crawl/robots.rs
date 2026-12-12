@@ -59,8 +59,12 @@ impl RobotsTxt {
         let mut longest_match = 0;
 
         for rule in &self.rules {
-            if path.starts_with(&rule.path) && rule.path.len() >= longest_match {
-                longest_match = rule.path.len();
+            if !path.starts_with(&rule.path) {
+                continue;
+            }
+            let length = rule.path.len();
+            if length > longest_match || (length == longest_match && rule.allowed) {
+                longest_match = length;
                 allowed = rule.allowed;
             }
         }
@@ -88,6 +92,9 @@ fn parse_line(line: &str, in_wildcard_block: &mut bool) -> Option<Rule> {
 
     if lower.starts_with("disallow:") {
         let path = line[9..].trim().to_string();
+        if path.is_empty() {
+            return None;
+        }
         return Some(Rule {
             path,
             allowed: false,
@@ -96,6 +103,9 @@ fn parse_line(line: &str, in_wildcard_block: &mut bool) -> Option<Rule> {
 
     if lower.starts_with("allow:") {
         let path = line[6..].trim().to_string();
+        if path.is_empty() {
+            return None;
+        }
         return Some(Rule {
             path,
             allowed: true,
@@ -128,6 +138,19 @@ mod tests {
         let robots = RobotsTxt::parse("User-agent: *\nDisallow: /\nAllow: /public/\n");
         assert!(!robots.is_allowed("/secret"));
         assert!(robots.is_allowed("/public/page"));
+    }
+
+    #[test]
+    fn test_robots_empty_disallow_allows_all() {
+        let robots = RobotsTxt::parse("User-agent: *\nDisallow:\n");
+        assert!(robots.is_allowed("/"));
+        assert!(robots.is_allowed("/private/page"));
+    }
+
+    #[test]
+    fn test_robots_equal_length_allow_wins() {
+        let robots = RobotsTxt::parse("User-agent: *\nDisallow: /docs\nAllow: /docs\n");
+        assert!(robots.is_allowed("/docs/page"));
     }
 
     #[test]

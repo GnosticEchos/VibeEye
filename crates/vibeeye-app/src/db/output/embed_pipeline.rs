@@ -29,7 +29,9 @@ impl SurrealOutput {
             return Ok(());
         }
 
-        let known_dim = self.probe_dimension(&entries, &provider).await?;
+        let known_dim = self
+            .probe_dimension(&entries, &provider, config.dimensions)
+            .await?;
 
         let (records, monitor, progress) =
             Self::embed_batches(entries, provider, config, &self.group, known_dim).await?;
@@ -86,7 +88,13 @@ impl SurrealOutput {
         &self,
         entries: &[ChunkEntry],
         provider: &crate::embed::EmbeddingProvider,
+        configured_dimension: Option<usize>,
     ) -> anyhow::Result<Option<usize>> {
+        if let Some(dimension) = configured_dimension {
+            self.client.ensure_embeddings_index(dimension).await?;
+            tracing::info!(dimension, "using configured embedding dimension");
+            return Ok(Some(dimension));
+        }
         let probe_size = entries.len().min(50);
         let probe_texts: Vec<String> = entries[..probe_size]
             .iter()

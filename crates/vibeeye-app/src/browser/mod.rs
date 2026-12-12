@@ -1,6 +1,6 @@
 //! Browser engine abstraction
 //!
-//! Thin wrapper around Servo 0.1.0 for headless rendering.
+//! Thin wrapper around Servo 0.9.0 for headless rendering.
 
 use crate::Result;
 use tracing::{debug, info, trace};

@@ -330,5 +330,8 @@ pub enum DbCommands {
     },
 
     /// Remove all data (all groups)
-    ResetAll,
+    ResetAll {
+        #[arg(long)]
+        yes: bool,
+    },
 }

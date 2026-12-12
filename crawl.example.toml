@@ -21,8 +21,8 @@ max_pages = 100
 # Content format: "markdown", "html", or "text".  (default: "markdown")
 format = "markdown"
 
-# Respect robots.txt exclusion rules.  (default: false)
-respect_robots = false
+# Respect robots.txt exclusion rules.  (default: true)
+respect_robots = true
 
 # Requests per second throttle (per host).  (default: 2.0)
 requests_per_second = 2.0

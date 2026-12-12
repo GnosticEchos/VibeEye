@@ -359,7 +359,7 @@ fn build_crawl_options(
         max_pages: max_pages.or(profile.max_pages),
         max_discovered_urls,
         format: content_format,
-        respect_robots: respect_robots.or(profile.respect_robots).unwrap_or(false),
+        respect_robots: respect_robots.or(profile.respect_robots).unwrap_or(true),
         requests_per_second: requests_per_second
             .or(profile.requests_per_second)
             .unwrap_or(2.0),

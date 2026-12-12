@@ -31,24 +31,18 @@ pub async fn set_metadata(db: &Surreal<Any>, key: &str, value: &str) -> Result<(
 
 /// Ensure the HNSW vector index matches the expected dimension.
 ///
-/// If the dimension has changed, drops the old index and all chunks,
-/// then recreates with the new dimension.
+/// A dimension mismatch is rejected instead of deleting existing chunks. The
+/// index is global, so changing its dimension requires an explicit reindex or
+/// reset by the operator.
 pub async fn ensure_hnsw_index(db: &Surreal<Any>, dimension: usize) -> Result<()> {
     let current = get_metadata(db, "hnsw_dimension").await?;
     if current.as_deref() == Some(&dimension.to_string()) {
         return Ok(());
     }
-
-    // Dimension changed (not first creation): clear incompatible chunks so
-    // stale embeddings don't pollute the rebuilt index.
-    if current.is_some() {
-        tracing::info!(
-            old = ?current,
-            new = dimension,
-            "recreating HNSW index for changed embedding dimension"
+    if let Some(current) = current {
+        anyhow::bail!(
+            "HNSW index dimension is {current}, requested {dimension}; automatic reindex is disabled to protect existing chunks. Run an explicit reindex or reset first"
         );
-        let response = db.query("DELETE chunk").await?;
-        response.check()?;
     }
 
     // (Re)create the index at the target dimension — shared by first creation

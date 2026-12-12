@@ -193,7 +193,7 @@ Create `~/.config/vibe-eye/crawl.toml` pointing to your local SurrealDB instance
 max_depth = 2
 max_pages = 100
 format = "markdown"
-respect_robots = false
+respect_robots = true
 requests_per_second = 2.0
 same_origin = true
 timeout = 15

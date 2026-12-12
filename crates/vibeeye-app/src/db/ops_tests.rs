@@ -419,3 +419,33 @@ async fn test_ensure_embeddings_index_sets_metadata_and_is_idempotent() -> Resul
     db.ensure_embeddings_index(4).await?;
     Ok(())
 }
+
+#[cfg(feature = "embeddings")]
+#[tokio::test]
+async fn test_dimension_mismatch_is_rejected_without_deleting_chunks() -> Result<()> {
+    let db = DbClient::connect_mem().await?;
+    db.use_ns_db("test", &crate::db::unique_test_db()).await?;
+    db.bootstrap().await?;
+    db.ensure_embeddings_index(4).await?;
+    db.query(
+        "CREATE chunk:[page:['audit', 'https://example.com/'], 0] SET `group` = 'audit', \
+         page = page:['audit', 'https://example.com/'], chunk_index = 0, \
+         chunk_text = 'keep', heading_path = [], embedding = array::repeat(0.0, 4), \
+         model = 'test', dimensions = 4, created_at = time::now()",
+    )
+    .await?
+    .check()?;
+
+    let error = db.ensure_embeddings_index(8).await.expect_err("mismatch");
+    assert!(error.to_string().contains("automatic reindex is disabled"));
+    let mut response = db.query("SELECT count() FROM chunk GROUP ALL").await?;
+    let rows: Vec<serde_json::Value> = response.take(0)?;
+    assert_eq!(rows[0]["count"], 1);
+    assert_eq!(
+        crate::db::schema::get_metadata(&db, "hnsw_dimension")
+            .await?
+            .as_deref(),
+        Some("4")
+    );
+    Ok(())
+}
