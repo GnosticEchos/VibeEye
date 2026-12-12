@@ -57,7 +57,12 @@ impl SurrealOutput {
         let current_pipeline = pipeline_version(self.embed_model());
         let candidates: Vec<String> = results
             .iter()
-            .filter(|r| r.error.is_none() && !r.unchanged && r.content_hash.is_some())
+            .filter(|r| {
+                r.error.is_none()
+                    && r.filter_reason.is_none()
+                    && !r.unchanged
+                    && r.content_hash.is_some()
+            })
             .map(|r| r.url.clone())
             .collect();
         let freshness = self
@@ -68,7 +73,10 @@ impl SurrealOutput {
         let mut records: Vec<PageRecord> = Vec::new();
         let mut unchanged_ids: HashMap<String, RecordId> = HashMap::new();
         let mut skipped: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for result in results.iter().filter(|r| r.error.is_none()) {
+        for result in results
+            .iter()
+            .filter(|r| r.error.is_none() && r.filter_reason.is_none())
+        {
             let layer2_match = !result.unchanged
                 && result.content_hash.is_some()
                 && freshness.get(&result.url).is_some_and(|f| {
@@ -161,7 +169,12 @@ impl crate::output::CrawlOutput for SurrealOutput {
         if let Some(config) = &self.embed_config {
             let changed: Vec<CrawlResult> = results
                 .iter()
-                .filter(|r| !r.unchanged && !layer2_skipped.contains(&r.url))
+                .filter(|r| {
+                    r.error.is_none()
+                        && r.filter_reason.is_none()
+                        && !r.unchanged
+                        && !layer2_skipped.contains(&r.url)
+                })
                 .cloned()
                 .collect();
             self.embed_and_index(&changed, &page_ids, config)
@@ -246,7 +259,10 @@ impl SurrealOutput {
         page_ids: &HashMap<String, RecordId>,
     ) -> anyhow::Result<()> {
         let mut unresolved: Vec<String> = Vec::new();
-        for r in results.iter().filter(|r| r.error.is_none()) {
+        for r in results
+            .iter()
+            .filter(|r| r.error.is_none() && r.filter_reason.is_none())
+        {
             for target in &r.links {
                 if !page_ids.contains_key(target) && !unresolved.contains(target) {
                     unresolved.push(target.clone());
@@ -259,7 +275,10 @@ impl SurrealOutput {
             .await?;
 
         let mut links = Vec::new();
-        for r in results.iter().filter(|r| r.error.is_none()) {
+        for r in results
+            .iter()
+            .filter(|r| r.error.is_none() && r.filter_reason.is_none())
+        {
             let Some(from) = page_ids.get(&r.url) else {
                 continue;
             };

@@ -240,14 +240,21 @@ mod tests {
         // Bare literals only ever see path+query, so a full-URL pattern can
         // never match — host-level exclusions must use `host:`.
         let url_literal = rules(&["https://cdn.example.com/"]);
-        assert_eq!(url_literal.exclusion("https://cdn.example.com/asset.js"), None);
+        assert_eq!(
+            url_literal.exclusion("https://cdn.example.com/asset.js"),
+            None
+        );
         assert!(
             rules(&["host:cdn.example.com"])
                 .exclusion("https://cdn.example.com/asset.js")
                 .is_some()
         );
         // Prefixes are case-insensitive.
-        assert!(rules(&["GLOB:/docs/**"]).exclusion("https://x.dev/docs/a").is_some());
+        assert!(
+            rules(&["GLOB:/docs/**"])
+                .exclusion("https://x.dev/docs/a")
+                .is_some()
+        );
     }
 
     #[test]
@@ -264,7 +271,10 @@ mod tests {
     fn duplicates_compile_once_and_unparseable_urls_fail_open() {
         let r = rules(&["/release/", "/release/", " /docs/ "]);
         assert_eq!(r.len(), 2);
-        assert_eq!(r.patterns().collect::<Vec<_>>(), vec!["/release/", "/docs/"]);
+        assert_eq!(
+            r.patterns().collect::<Vec<_>>(),
+            vec!["/release/", "/docs/"]
+        );
         assert_eq!(r.exclusion("not a url"), None);
         // Whitespace is trimmed before compiling.
         assert!(r.exclusion("https://x.dev/docs/a").is_some());

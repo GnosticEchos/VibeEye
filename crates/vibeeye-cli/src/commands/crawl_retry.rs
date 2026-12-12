@@ -35,7 +35,7 @@ pub(super) async fn load_retry_urls(
         .ok_or_else(|| anyhow::anyhow!("--retry-category is required with --retry-group"))?;
     if category.eq_ignore_ascii_case("language-policy") {
         return Err(anyhow::anyhow!(
-            "language-policy failures are already handled and cannot be retried"
+            "language-policy URLs are filtered and cannot be retried"
         ));
     }
     let client = vibeeye_app::db::DbClient::connect_ready(

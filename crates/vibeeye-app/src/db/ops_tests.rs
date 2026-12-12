@@ -209,6 +209,7 @@ async fn test_reset_group_clears_observability_tables() -> Result<()> {
         title: None,
         links_found: 0,
         error: Some("boom".to_string()),
+        filter_reason: None,
         http_status: Some(500),
         local_storage: None,
         meta: None,

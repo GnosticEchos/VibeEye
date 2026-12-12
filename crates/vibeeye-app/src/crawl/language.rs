@@ -158,10 +158,9 @@ impl LanguagePolicy {
                 Some(lang) => {
                     allowed.insert(lang);
                 }
-                None => tracing::warn!(
-                    token,
-                    "allowed_languages: unparseable language tag ignored"
-                ),
+                None => {
+                    tracing::warn!(token, "allowed_languages: unparseable language tag ignored")
+                }
             }
         }
         if allowed.is_empty() {
@@ -196,7 +195,11 @@ impl LanguagePolicy {
             .and_then(content_language)
             .or_else(|| body.and_then(html_lang))
             .and_then(|tag| base_language(&tag));
-        let source = if declared.is_some() { "declared" } else { "assumed" };
+        let source = if declared.is_some() {
+            "declared"
+        } else {
+            "assumed"
+        };
         let lang = declared.unwrap_or_else(|| self.default_language.clone());
         if allowed.contains(&lang) {
             return None;
@@ -240,9 +243,15 @@ mod tests {
 
     #[test]
     fn html_lang_reads_the_html_tag_only() {
-        assert_eq!(html_lang("<html lang=\"ja\"><body>x</body></html>").as_deref(), Some("ja"));
+        assert_eq!(
+            html_lang("<html lang=\"ja\"><body>x</body></html>").as_deref(),
+            Some("ja")
+        );
         assert_eq!(html_lang("<HTML LANG='en-US'>").as_deref(), Some("en-US"));
-        assert_eq!(html_lang("<html\n  class=\"x\"\n  lang=de\n>").as_deref(), Some("de"));
+        assert_eq!(
+            html_lang("<html\n  class=\"x\"\n  lang=de\n>").as_deref(),
+            Some("de")
+        );
         // No lang attribute, no <html> tag, or lookalike attributes → None.
         assert_eq!(html_lang("<html><body>lang</body></html>"), None);
         assert_eq!(html_lang("# markdown, no html tag"), None);
@@ -295,12 +304,17 @@ mod tests {
         // Default inside the allowed set → undeclared pages pass.
         let p = LanguagePolicy::new(Some("en"), Some("en, fr"));
         assert_eq!(p.rejection(None, None), None);
-        assert_eq!(p.rejection(None, Some("<html><body>no lang</body></html>")), None);
+        assert_eq!(
+            p.rejection(None, Some("<html><body>no lang</body></html>")),
+            None
+        );
 
         // Default outside the allowed set → undeclared pages are skipped, and
         // the reason says the language was assumed, not declared.
         let p = LanguagePolicy::new(Some("en"), Some("es, fr"));
-        let reason = p.rejection(None, None).expect("undeclared must be rejected");
+        let reason = p
+            .rejection(None, None)
+            .expect("undeclared must be rejected");
         assert!(reason.contains("assumed"), "{reason}");
         assert!(reason.contains("'en'"), "{reason}");
     }

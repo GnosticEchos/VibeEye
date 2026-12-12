@@ -72,7 +72,8 @@ fn input() -> AuditInput {
         attempts: vec![AuditAttempt {
             url: "https://example.com/ko/guide/".to_string(),
             error: None,
-            failed: false,
+            filter_reason: None,
+            status: "indexed".to_string(),
         }],
         edges: vec![AuditEdge {
             from_url: "https://example.com/ko/guide/".to_string(),
@@ -92,12 +93,14 @@ fn failed_input() -> AuditInput {
             AuditAttempt {
                 url: "https://example.com/de/guide/".to_string(),
                 error: Some("language policy rejected page".to_string()),
-                failed: true,
+                filter_reason: Some("language-policy".to_string()),
+                status: "filtered".to_string(),
             },
             AuditAttempt {
                 url: "https://example.com/v1/guide/".to_string(),
                 error: Some("bot challenge detected".to_string()),
-                failed: true,
+                filter_reason: None,
+                status: "failed".to_string(),
             },
         ],
         edges: Vec::new(),
@@ -156,9 +159,9 @@ fn locale_finding_exposes_stored_and_rejected_counts() {
 fn handled_and_diagnostic_failures_are_separate() {
     let sections = build(&failed_input(), &AuditOptions::default());
     assert!(sections.actionable.is_empty());
-    assert_eq!(sections.already_handled.len(), 1);
-    assert_eq!(sections.already_handled[0].category, "language-policy");
-    assert!(sections.already_handled[0].urls.is_empty());
+    assert_eq!(sections.filtered.len(), 1);
+    assert_eq!(sections.filtered[0].category, "language-policy");
+    assert!(sections.filtered[0].urls.is_empty());
     assert_eq!(sections.diagnostics.len(), 1);
     assert_eq!(sections.diagnostics[0].category, "bot-challenge");
     assert!(sections.diagnostics[0].urls.is_empty());
@@ -172,7 +175,7 @@ fn failure_urls_are_opt_in_and_filterable() {
         ..AuditOptions::default()
     };
     let sections = build(&failed_input(), &options);
-    assert!(sections.already_handled.is_empty());
+    assert!(sections.filtered.is_empty());
     assert_eq!(sections.diagnostics.len(), 1);
     assert_eq!(
         sections.diagnostics[0].urls,

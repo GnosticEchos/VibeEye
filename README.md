@@ -7,7 +7,7 @@
 Give your AI agents clean, current information from any public web page.
 
 [![Rust](https://img.shields.io/badge/rust-1.88+-dea584.svg)](https://www.rust-lang.org)
-[![Servo](https://img.shields.io/badge/servo-0.8.0-orange)](https://servo.org)
+[![Servo](https://img.shields.io/badge/servo-0.9.0-orange)](https://servo.org)
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](https://github.com/GnosticEchos/VibeEye)
 [![Built with](https://img.shields.io/badge/built%20with-SurrealDB-ff00a0)](https://surrealdb.com)
 
@@ -407,7 +407,7 @@ allowed_languages = "en, es, dk, cn, fr"  # or "all" (default) for no filtering
 | Cost | Rejected pages cost **one HTTP probe** — no render, chunk, embed, or write. Runs before the freshness check |
 | Undeclared pages | Judged as `default_language`. If that default is outside the allowlist, every undeclared page is skipped — a warning is logged at startup |
 | Invalid tags | Warned about and ignored; a list with no valid tags disables filtering (never over-filters) |
-| Reporting | Skips are emitted as failed results, so the crawl summary's `errors=` includes them. Use `RUST_LOG=vibeeye_app=debug` to see reasons live |
+| Reporting | Skips are emitted as `filtered` results with a `filter_reason`; they are not counted as errors. Use `RUST_LOG=vibeeye_app=debug` to see reasons live |
 
 Applies to both crawl engines. The `batch` command (explicit URL list) does not apply the policy.
 
@@ -454,7 +454,7 @@ vibe-eye db audit tauri_app --failure-category bot-challenge --failure-urls
 The report separates:
 
 - **Actionable** findings: stored pages or chunks that may need a policy change or exclusion rule.
-- **Already handled**: failures rejected by an existing policy, such as the language gate. These do not receive redundant rules.
+- **Filtered**: intentional policy skips such as language, robots, URL-rule, and non-content filtering. These do not receive redundant rules.
 - **Diagnostics**: crawler/validator failures such as bot challenges and 404s. These do not become exclusion candidates.
 
 Actionable findings include stored-page, stored-chunk, and rejected-URL counts, a recommended action, and optional fallback rules in the same `exclude` syntax documented above. Failure URL lists are opt-in with `--failure-urls`; `--failure-category` limits the diagnostic output to one category.
@@ -762,9 +762,9 @@ Every result carries provenance: `page_url`, `heading_path`, `crawled_at` (when 
 ## Known limitations
 
 - **Authentication:** No built-in support for login forms, cookies, or session-based auth. Only public pages.
-- **Servo alpha quality:** Servo 0.8.0 is pre-1.0. Some sites may render differently than Chromium. The engine decouples WebGL from default features, eliminating headless WebGL panics. SpiderMonkey has a global mutex destructor that can segfault on normal process exit — VibeEye mitigates this with `libc::_exit(0)`.
+- **Servo alpha quality:** Servo 0.9.0 is pre-1.0. Some sites may render differently than Chromium. The engine decouples WebGL from default features, eliminating headless WebGL panics. SpiderMonkey has a global mutex destructor that can segfault on normal process exit — VibeEye mitigates this with `libc::_exit(0)`.
 - **SPA edge cases:** Some client-side routing patterns (Astro partial hydration, heavy WASM) may not settle properly.
-- **Anti-bot protection:** Challenge interstitials (Netlify "verifying your connection", Cloudflare "checking your browser") are detected and dropped, but **not solved** — there is no interactive browser, and the probe and Servo have separate cookie jars. Challenge pages that pass as normal content still slip through; sites that hard-block (GitHub) yield 0 chunks, which is expected.
+- **Anti-bot protection:** Challenge interstitials (Netlify "verifying your connection", Cloudflare "checking your browser") are detected and dropped, but **not solved** — Servo 0.9.0 renders the Cloudflare challenge widget, but verification still does not pass. There is no interactive browser, and the probe and Servo have separate cookie jars. Challenge pages that pass as normal content still slip through; sites that hard-block (GitHub) yield 0 chunks, which is expected.
 - **Memory:** A single Servo instance grows over long crawls (5–7 GB observed on 2,300+ pages). In-process restart is unsupported, so pressure warnings are informational. The box needs headroom for big crawls.
 - **Document extraction:** Text-based PDFs/Office files only — no OCR, so scanned/image-only documents yield no text and are skipped.
 - **Embedding concurrency:** FLM on AMD NPU is single-threaded — set `embed_concurrency = 1` to avoid lockups.

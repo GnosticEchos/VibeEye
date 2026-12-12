@@ -26,6 +26,7 @@ pub(crate) struct UrlFacts {
     pub(crate) extension: Option<String>,
     pub(crate) token_signals: BTreeSet<String>,
     pub(crate) error_categories: BTreeSet<String>,
+    pub(crate) filter_categories: BTreeSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -85,11 +86,22 @@ pub(crate) fn collect_facts(input: &AuditInput) -> BTreeMap<String, UrlFacts> {
             .entry(attempt.url.clone())
             .or_insert_with(|| new_facts(&attempt.url));
         entry.attempt_count += 1;
-        if attempt.failed {
-            entry.failure_count += 1;
-            entry
-                .error_categories
-                .insert(category(attempt.error.as_deref().unwrap_or_default()));
+        match attempt.status.as_str() {
+            "filtered" => {
+                entry.filter_categories.insert(
+                    attempt
+                        .filter_reason
+                        .clone()
+                        .unwrap_or_else(|| category(attempt.error.as_deref().unwrap_or_default())),
+                );
+            }
+            "failed" => {
+                entry.failure_count += 1;
+                entry
+                    .error_categories
+                    .insert(category(attempt.error.as_deref().unwrap_or_default()));
+            }
+            _ => {}
         }
     }
     for edge in &input.edges {

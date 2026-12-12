@@ -12,6 +12,9 @@ pub enum VibeError {
     #[error("Content extraction error: {0}")]
     Extraction(String),
 
+    #[error("Filtered: {0}")]
+    Filtered(String),
+
     #[error("Tool execution error: {0}")]
     ToolExecution(String),
 

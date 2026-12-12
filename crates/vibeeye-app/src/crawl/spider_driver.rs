@@ -54,6 +54,8 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
     let mut results: Vec<CrawlResult> = Vec::new();
     let mut total = 0usize;
     let mut successful = 0usize;
+    let mut unchanged = 0usize;
+    let mut filtered = 0usize;
     let mut errors = 0usize;
     let mut rerendered = 0usize;
     let mut render_fallback_failed = 0usize;
@@ -102,16 +104,17 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         // does not carry — skip them here (the Servo/BFS engine extracts them).
         if matches!(
             crate::tools::content_type::classify(capture.content_type.as_deref(), &capture.html),
-            crate::tools::content_type::BodyKind::Skip | crate::tools::content_type::BodyKind::Extract
+            crate::tools::content_type::BodyKind::Skip
+                | crate::tools::content_type::BodyKind::Extract
         ) {
-            tracing::debug!(%url, ct = ?capture.content_type, "spider: skipped non-content type");
-            errors += 1;
-            results.push(CrawlResult::failed(
+            tracing::debug!(%url, ct = ?capture.content_type, "spider: filtered non-content type");
+            filtered += 1;
+            results.push(CrawlResult::filtered(
                 &url,
                 0,
                 &opts.format,
                 &format!(
-                    "skipped non-content type ({})",
+                    "non-content type ({})",
                     capture.content_type.as_deref().unwrap_or("unknown")
                 ),
             ));
@@ -127,9 +130,9 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         // blacklist, so this gate runs post-fetch — excluded pages still cost
         // one request here, but are never extracted, embedded, or persisted.
         if let Some(pattern) = opts.url_rules.exclusion(&url) {
-            tracing::debug!(%url, pattern, "spider: skipped by exclusion rule");
-            errors += 1;
-            results.push(CrawlResult::failed(
+            tracing::debug!(%url, pattern, "spider: filtered by exclusion rule");
+            filtered += 1;
+            results.push(CrawlResult::filtered(
                 &url,
                 0,
                 &opts.format,
@@ -149,9 +152,9 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             hdr(reqwest::header::CONTENT_LANGUAGE).as_deref(),
             Some(&capture.html),
         ) {
-            tracing::debug!(%url, %reason, "spider: skipped by language policy");
-            errors += 1;
-            results.push(CrawlResult::failed(&url, 0, &opts.format, &reason));
+            tracing::debug!(%url, %reason, "spider: filtered by language policy");
+            filtered += 1;
+            results.push(CrawlResult::filtered(&url, 0, &opts.format, &reason));
             if results.len() >= 50 {
                 emit_results(&results, &opts).await?;
                 results.clear();
@@ -192,6 +195,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                         title: None,
                         links_found: links.len(),
                         error: None,
+                        filter_reason: None,
                         http_status: Some(status),
                         local_storage: None,
                         meta: None,
@@ -206,7 +210,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             }
         }
         let result = if let Some(r) = layer1 {
-            successful += 1;
+            unchanged += 1;
             r
         } else {
             // Auto-split: JS-suspect pages (scripts present, link-poor static
@@ -293,10 +297,11 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                     let mut r =
                         crate::crawl::extract_and_build(&url, 0, capture, opts.format, None);
                     r.links = links;
-                    if r.error.is_none() {
-                        successful += 1;
-                    } else {
-                        errors += 1;
+                    match r.status() {
+                        "failed" => errors += 1,
+                        "filtered" => filtered += 1,
+                        "unchanged" => unchanged += 1,
+                        _ => successful += 1,
                     }
                     r
                 }
@@ -311,6 +316,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                         title: capture.title,
                         links_found: 0,
                         error: Some(reason),
+                        filter_reason: None,
                         http_status: capture.http_status,
                         local_storage: None,
                         meta: None,
@@ -345,6 +351,8 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         crate::output::JobStats {
             total,
             successful,
+            unchanged,
+            filtered,
             errors,
             failed: false,
         },
@@ -354,7 +362,13 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
 
     info!(
         total,
-        successful, errors, rerendered, render_fallback_failed, "spider crawl complete"
+        successful,
+        unchanged,
+        filtered,
+        errors,
+        rerendered,
+        render_fallback_failed,
+        "spider crawl complete"
     );
     if failed {
         return Err(crate::Error::InvalidInput("finish_job failed".into()));

@@ -37,9 +37,7 @@ pub(super) async fn build_queue(
             // lives, so subdomains of the seed host are trusted branches
             // (tauri.app's index points at v2.tauri.app). Unrelated hosts are
             // still rejected under same_origin.
-            if opts.same_origin
-                && base.as_ref().is_some_and(|b| !is_same_site(&url, b))
-            {
+            if opts.same_origin && base.as_ref().is_some_and(|b| !is_same_site(&url, b)) {
                 cross_site += 1;
                 continue;
             }

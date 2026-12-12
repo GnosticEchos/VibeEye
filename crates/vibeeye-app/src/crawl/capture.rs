@@ -56,7 +56,10 @@ pub(super) fn error_result(
     format: &ContentFormat,
     err: &crate::Error,
 ) -> CrawlResult {
-    CrawlResult::failed(url, depth, format, &err.to_string())
+    match err {
+        crate::Error::Filtered(reason) => CrawlResult::filtered(url, depth, format, reason),
+        _ => CrawlResult::failed(url, depth, format, &err.to_string()),
+    }
 }
 
 pub(crate) fn extract_and_build(
@@ -106,6 +109,7 @@ pub(crate) fn extract_and_build(
             title: capture.title,
             links_found,
             error: None,
+            filter_reason: None,
             http_status: capture.http_status,
             local_storage: capture.local_storage,
             meta,

@@ -364,7 +364,7 @@ This allows the `ToolRegistry` to store `Box<dyn Tool>` and execute tools dynami
 ### Unified Error Handling
 
 The workspace uses a single, consolidated error type to prevent duplication and information loss:
-- **`vibeeye_core::VibeError`**: The single source of truth for all errors (`Browser`, `Navigation`, `Extraction`, `ToolExecution`, `InvalidInput`, `Config`, `Mcp`, `Io`, `Serialization`).
+- **`vibeeye_core::VibeError`**: The single source of truth for all errors (`Browser`, `Navigation`, `Extraction`, `Filtered`, `ToolExecution`, `InvalidInput`, `Config`, `Mcp`, `Io`, `Serialization`).
 - **`vibeeye_app::Error`**: A simple re-export (`pub use vibeeye_core::VibeError as Error;`) ensuring all app-level code uses the unified type without wrapping it in redundant `Core(...)` variants.
 
 ### Process-wide Servo singleton

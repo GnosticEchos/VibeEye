@@ -6,14 +6,14 @@ use super::{
     AuditFinding, AuditGroup, AuditInput, AuditKind, AuditOptions, AuditRuleDisposition,
     AuditSegment,
 };
-use crate::db::failures::note;
+use crate::db::failures::{filter_note, note};
 
 const MIN_SEGMENT_URLS: usize = 3;
 const MIN_TEMPLATE_URLS: usize = 2;
 
 pub(crate) struct AuditSections {
     pub(crate) actionable: Vec<AuditFinding>,
-    pub(crate) already_handled: Vec<AuditGroup>,
+    pub(crate) filtered: Vec<AuditGroup>,
     pub(crate) diagnostics: Vec<AuditGroup>,
 }
 
@@ -42,10 +42,10 @@ pub(crate) fn build(input: &AuditInput, options: &AuditOptions) -> AuditSections
             .then_with(|| left.kind.kind_name().cmp(right.kind.kind_name()))
             .then_with(|| left.label.cmp(&right.label))
     });
-    let (already_handled, diagnostics) = build_failure_groups(&facts, options);
+    let (filtered, diagnostics) = build_failure_groups(&facts, options);
     AuditSections {
         actionable,
-        already_handled,
+        filtered,
         diagnostics,
     }
 }
@@ -298,28 +298,53 @@ fn build_failure_groups(
         .failure_category
         .as_ref()
         .map(|category| category.to_ascii_lowercase());
-    let mut accumulators: BTreeMap<String, FailureAccumulator> = BTreeMap::new();
+    let mut filtered_accumulators: BTreeMap<String, FailureAccumulator> = BTreeMap::new();
+    let mut diagnostic_accumulators: BTreeMap<String, FailureAccumulator> = BTreeMap::new();
     for (url, fact) in facts {
+        for category in &fact.filter_categories {
+            if filter.as_deref().is_some_and(|value| value != category) {
+                continue;
+            }
+            add_failure_url(&mut filtered_accumulators, category, url, fact);
+        }
         for category in &fact.error_categories {
             if filter.as_deref().is_some_and(|value| value != category) {
                 continue;
             }
-            let accumulator = accumulators.entry(category.clone()).or_default();
-            accumulator.urls.insert(url.clone());
-            accumulator.stored_pages += usize::from(fact.page);
-            let label = fact.shape.as_ref().map_or_else(
-                || "/".to_string(),
-                |shape| format!("{}{}", shape.host, shape.segment_label()),
-            );
-            accumulator
-                .segments
-                .entry(label)
-                .or_default()
-                .insert(url.clone());
+            add_failure_url(&mut diagnostic_accumulators, category, url, fact);
         }
     }
-    let mut handled = Vec::new();
-    let mut diagnostics = Vec::new();
+    let filtered = build_groups(filtered_accumulators, options, true);
+    let diagnostics = build_groups(diagnostic_accumulators, options, false);
+    (filtered, diagnostics)
+}
+
+fn add_failure_url(
+    accumulators: &mut BTreeMap<String, FailureAccumulator>,
+    category: &str,
+    url: &str,
+    fact: &UrlFacts,
+) {
+    let accumulator = accumulators.entry(category.to_string()).or_default();
+    accumulator.urls.insert(url.to_string());
+    accumulator.stored_pages += usize::from(fact.page);
+    let label = fact.shape.as_ref().map_or_else(
+        || "/".to_string(),
+        |shape| format!("{}{}", shape.host, shape.segment_label()),
+    );
+    accumulator
+        .segments
+        .entry(label)
+        .or_default()
+        .insert(url.to_string());
+}
+
+fn build_groups(
+    accumulators: BTreeMap<String, FailureAccumulator>,
+    options: &AuditOptions,
+    filtered: bool,
+) -> Vec<AuditGroup> {
+    let mut groups = Vec::new();
     for (category, accumulator) in accumulators {
         let urls = if options.include_failure_urls {
             accumulator.urls.iter().cloned().collect()
@@ -335,24 +360,22 @@ fn build_failure_groups(
                 examples: urls.into_iter().take(2).collect(),
             })
             .collect();
-        let group = AuditGroup {
+        groups.push(AuditGroup {
             category: category.clone(),
             url_count: accumulator.urls.len(),
             stored_page_count: accumulator.stored_pages,
             segments,
             examples: accumulator.urls.iter().take(3).cloned().collect(),
             urls,
-            note: note(&category).to_string(),
-        };
-        if category == "language-policy" {
-            handled.push(group);
-        } else {
-            diagnostics.push(group);
-        }
+            note: if filtered {
+                filter_note(&category).to_string()
+            } else {
+                note(&category).to_string()
+            },
+        });
     }
-    handled.sort_by_key(|group| std::cmp::Reverse(group.url_count));
-    diagnostics.sort_by_key(|group| std::cmp::Reverse(group.url_count));
-    (handled, diagnostics)
+    groups.sort_by_key(|group| std::cmp::Reverse(group.url_count));
+    groups
 }
 
 fn score(kind: AuditKind, family: &Family, failure_rate: f64, thin_ratio: f64) -> u32 {

@@ -228,9 +228,9 @@ fn format_audit_markdown(report: &vibeeye_app::db::audit::AuditReport) -> String
             ));
         }
     }
-    if !report.already_handled.is_empty() {
-        output.push_str("\n## Already handled\n\n| Category | URLs | Note |\n|---|---:|---|\n");
-        for group in &report.already_handled {
+    if !report.filtered.is_empty() {
+        output.push_str("\n## Filtered\n\n| Category | URLs | Note |\n|---|---:|---|\n");
+        for group in &report.filtered {
             output.push_str(&format!(
                 "| {} | {} | {} |\n",
                 markdown_cell(&group.category),
@@ -252,11 +252,7 @@ fn format_audit_markdown(report: &vibeeye_app::db::audit::AuditReport) -> String
             ));
         }
     }
-    for group in report
-        .already_handled
-        .iter()
-        .chain(report.diagnostics.iter())
-    {
+    for group in report.filtered.iter().chain(report.diagnostics.iter()) {
         if group.urls.is_empty() {
             continue;
         }
@@ -285,9 +281,9 @@ fn format_audit_table(report: &vibeeye_app::db::audit::AuditReport) -> String {
             rules_text(&finding.suggested_rules),
         ]);
     }
-    for group in &report.already_handled {
+    for group in &report.filtered {
         table.add_row(vec![
-            "handled".to_string(),
+            "filtered".to_string(),
             group.category.clone(),
             group.stored_page_count.to_string(),
             group.url_count.to_string(),

@@ -258,7 +258,10 @@ mod tests {
 
     #[test]
     fn test_bot_challenge_check_can_be_disabled() {
-        let v = PageValidator { check_bot_challenge: false, ..Default::default() };
+        let v = PageValidator {
+            check_bot_challenge: false,
+            ..Default::default()
+        };
         let cap = make_capture(
             "tauri.app",
             "<html><body>We are verifying your connection. Security by Netlify. Padding to reach the minimum length.</body></html>",

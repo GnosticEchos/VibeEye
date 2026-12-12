@@ -226,7 +226,7 @@ pub(crate) async fn capture_page_with_metadata(
         .and_then(|m| m.static_html.as_deref())
         .unwrap_or("");
     if classify(content_type.as_deref(), probe_body) == BodyKind::Skip {
-        return Err(Error::Extraction(format!(
+        return Err(Error::Filtered(format!(
             "skipped non-content type ({})",
             content_type.as_deref().unwrap_or("unknown")
         )));
@@ -250,7 +250,7 @@ pub(crate) async fn capture_page_with_metadata(
             );
             match kind {
                 BodyKind::Skip => {
-                    return Err(Error::Extraction(format!(
+                    return Err(Error::Filtered(format!(
                         "skipped non-content body (magika: {}/{})",
                         s.group, s.label
                     )));
@@ -276,7 +276,9 @@ pub(crate) async fn capture_page_with_metadata(
                     "no body bytes available for document extraction".into(),
                 ));
             };
-            let mime = content_type.as_deref().unwrap_or("application/octet-stream");
+            let mime = content_type
+                .as_deref()
+                .unwrap_or("application/octet-stream");
             let asset = crate::tools::asset::extract_asset(bytes, mime, &resolved_url).await?;
             let hash = content_hash(&asset.content);
             return Ok(PageCapture {
@@ -295,7 +297,7 @@ pub(crate) async fn capture_page_with_metadata(
         }
         #[cfg(not(feature = "xberg-extract"))]
         {
-            return Err(Error::Extraction(format!(
+            return Err(Error::Filtered(format!(
                 "skipped document type ({}); build with --features xberg-extract",
                 content_type.as_deref().unwrap_or("unknown")
             )));

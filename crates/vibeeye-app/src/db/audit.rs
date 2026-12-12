@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 use super::DbClient;
+use super::failures::legacy_filter_reason;
 
 mod candidates;
 pub mod config;
@@ -95,7 +96,7 @@ pub struct AuditReport {
     pub orphan_chunk_count: usize,
     pub actionable_count: usize,
     pub actionable: Vec<AuditFinding>,
-    pub already_handled: Vec<AuditGroup>,
+    pub filtered: Vec<AuditGroup>,
     pub diagnostics: Vec<AuditGroup>,
 }
 
@@ -136,7 +137,8 @@ pub(crate) struct AuditChunk {
 pub(crate) struct AuditAttempt {
     pub url: String,
     pub error: Option<String>,
-    pub failed: bool,
+    pub filter_reason: Option<String>,
+    pub status: String,
 }
 
 #[derive(Debug, Clone)]
@@ -197,7 +199,7 @@ pub async fn audit_group(
         orphan_chunk_count: orphan_chunk_count as usize,
         actionable_count,
         actionable,
-        already_handled: sections.already_handled,
+        filtered: sections.filtered,
         diagnostics: sections.diagnostics,
     })
 }
@@ -254,7 +256,8 @@ async fn load_chunks(client: &DbClient, group: &str) -> Result<Vec<AuditChunk>> 
 async fn load_attempts(client: &DbClient, group: &str) -> Result<Vec<AuditAttempt>> {
     let rows = query_rows(
         client,
-        "SELECT url, error, index_status FROM crawl_url WHERE `group` = $group ORDER BY id",
+        "SELECT url, error, filter_reason, index_status FROM crawl_url \
+         WHERE `group` = $group ORDER BY id",
         group,
     )
     .await?;
@@ -262,12 +265,26 @@ async fn load_attempts(client: &DbClient, group: &str) -> Result<Vec<AuditAttemp
         .into_iter()
         .filter_map(|row| {
             let error = optional_string_field(&row, "error");
-            let failed =
-                error.is_some() || string_field(&row, "index_status").as_deref() == Some("failed");
+            let filter_reason = optional_string_field(&row, "filter_reason").or_else(|| {
+                error
+                    .as_deref()
+                    .and_then(legacy_filter_reason)
+                    .map(str::to_owned)
+            });
+            let status = string_field(&row, "index_status").unwrap_or_else(|| {
+                if error.is_some() {
+                    "failed".to_string()
+                } else if filter_reason.is_some() {
+                    "filtered".to_string()
+                } else {
+                    "indexed".to_string()
+                }
+            });
             Some(AuditAttempt {
                 url: string_field(&row, "url")?,
                 error,
-                failed,
+                filter_reason,
+                status,
             })
         })
         .collect())
@@ -346,7 +363,7 @@ mod tests {
         assert_eq!(report.page_count, 0);
         assert_eq!(report.chunk_count, 0);
         assert!(report.actionable.is_empty());
-        assert!(report.already_handled.is_empty());
+        assert!(report.filtered.is_empty());
         assert!(report.diagnostics.is_empty());
         Ok(())
     }

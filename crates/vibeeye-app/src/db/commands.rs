@@ -176,18 +176,20 @@ impl DbClient {
             statements.push(format!(
                 "UPSERT $id{i} SET `group` = $group{i}, url = $url{i}, \
                  depth = $depth{i}, http_status = $status{i}, error = $error{i}, \
-                 backend = $backend{i}, index_status = $index_status{i}, \
-                 page = $page{i}, job = $job{i}, last_seen = time::now(); \
+                 filter_reason = $filter_reason{i}, backend = $backend{i}, \
+                 index_status = $index_status{i}, page = $page{i}, job = $job{i}, \
+                 last_seen = time::now(); \
                  CREATE crawl_url_attempt:ulid() SET `group` = $group{i}, url = $url{i}, \
                  requested_url = $requested_url{i}, depth = $depth{i}, http_status = $status{i}, \
-                 error = $error{i}, backend = $backend{i}, index_status = $index_status{i}, \
-                 page = $page{i}, job = $job{i}, attempted_at = time::now()"
+                 error = $error{i}, filter_reason = $filter_reason{i}, backend = $backend{i}, \
+                 index_status = $index_status{i}, page = $page{i}, job = $job{i}, \
+                 attempted_at = time::now()"
             ));
         }
         let sql = statements.join(";");
         let mut query = self.query(&sql);
         for (i, r) in results.iter().enumerate() {
-            let failed = r.error.is_some();
+            let status = r.status().to_string();
             query = query
                 .bind((format!("id{i}"), super::ids::crawl_url_id(group, &r.url)))
                 .bind((format!("group{i}"), group.to_string()))
@@ -199,11 +201,9 @@ impl DbClient {
                 .bind((format!("depth{i}"), r.depth as i64))
                 .bind((format!("status{i}"), r.http_status.map(|s| s as i64)))
                 .bind((format!("error{i}"), r.error.clone()))
+                .bind((format!("filter_reason{i}"), r.filter_reason.clone()))
                 .bind((format!("backend{i}"), Some("servo".to_string())))
-                .bind((
-                    format!("index_status{i}"),
-                    if failed { "failed" } else { "indexed" }.to_string(),
-                ))
+                .bind((format!("index_status{i}"), status))
                 .bind((format!("page{i}"), page_ids.get(&r.url).cloned()))
                 .bind((format!("job{i}"), job.cloned()));
         }
@@ -244,7 +244,8 @@ impl DbClient {
         let response = self
             .query(
                 "UPDATE $job SET status = $status, finished_at = time::now(), \
-                 total = $total, successful = $successful, errors = $errors",
+                 total = $total, successful = $successful, unchanged = $unchanged, \
+                 filtered = $filtered, errors = $errors",
             )
             .bind(("job", job.clone()))
             .bind((
@@ -253,6 +254,8 @@ impl DbClient {
             ))
             .bind(("total", stats.total as i64))
             .bind(("successful", stats.successful as i64))
+            .bind(("unchanged", stats.unchanged as i64))
+            .bind(("filtered", stats.filtered as i64))
             .bind(("errors", stats.errors as i64))
             .await?;
         response.check()?;

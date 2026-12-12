@@ -11,6 +11,7 @@ fn result(url: &str, links: Vec<String>, error: Option<String>) -> CrawlResult {
         title: Some(url.to_string()),
         links_found: links.len(),
         error,
+        filter_reason: None,
         http_status: Some(200),
         local_storage: None,
         meta: None,
@@ -70,6 +71,41 @@ async fn test_layer2_skip_on_matching_hash_and_pipeline() -> anyhow::Result<()> 
 }
 
 #[tokio::test]
+async fn filtered_results_are_not_persisted_as_pages() -> anyhow::Result<()> {
+    let client = DbClient::connect_mem().await?;
+    client
+        .use_ns_db("test", &crate::db::unique_test_db())
+        .await?;
+    client.bootstrap().await?;
+    let output = SurrealOutput::new(client.clone(), "https://example.com", Some("g"));
+    output.begin_job("https://example.com").await?;
+    output
+        .emit_results(&[CrawlResult::filtered(
+            "https://example.com/de/",
+            0,
+            &vibeeye_core::ContentFormat::Markdown,
+            "language-policy",
+        )])
+        .await?;
+
+    let mut resp = client
+        .query("SELECT url FROM page WHERE url = 'https://example.com/de/'")
+        .await?;
+    let pages: Vec<serde_json::Value> = resp.take(0)?;
+    assert!(pages.is_empty());
+
+    let mut resp = client
+        .query("SELECT index_status, filter_reason, error FROM crawl_url WHERE url = 'https://example.com/de/'")
+        .await?;
+    let urls: Vec<serde_json::Value> = resp.take(0)?;
+    assert_eq!(urls.len(), 1);
+    assert_eq!(urls[0]["index_status"], "filtered");
+    assert_eq!(urls[0]["filter_reason"], "language-policy");
+    assert!(urls[0]["error"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_observability_job_urls_and_edges() -> anyhow::Result<()> {
     let client = DbClient::connect_mem().await?;
     client
@@ -98,6 +134,8 @@ async fn test_observability_job_urls_and_edges() -> anyhow::Result<()> {
         .finish_job(JobStats {
             total: 3,
             successful: 2,
+            unchanged: 0,
+            filtered: 0,
             errors: 1,
             failed: false,
         })

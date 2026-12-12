@@ -28,6 +28,8 @@ pub struct BatchOptions {
 pub async fn run(opts: BatchOptions) -> Result<()> {
     let mut results: Vec<CrawlResult> = Vec::new();
     let mut total_success = 0usize;
+    let mut total_unchanged = 0usize;
+    let mut total_filtered = 0usize;
     let mut total_error = 0usize;
 
     let mut session = BrowserSession::queued()
@@ -37,10 +39,11 @@ pub async fn run(opts: BatchOptions) -> Result<()> {
     for (idx, url) in opts.urls.iter().enumerate() {
         let result = fetch_one(url, &mut session, &opts).await;
 
-        if result.error.is_some() {
-            total_error += 1;
-        } else {
-            total_success += 1;
+        match result.status() {
+            "failed" => total_error += 1,
+            "filtered" => total_filtered += 1,
+            "unchanged" => total_unchanged += 1,
+            _ => total_success += 1,
         }
 
         results.push(result);
@@ -54,6 +57,8 @@ pub async fn run(opts: BatchOptions) -> Result<()> {
             progress = idx + 1,
             total = opts.urls.len(),
             total_success,
+            total_unchanged,
+            total_filtered,
             total_error,
             "batch progress"
         );
@@ -65,6 +70,8 @@ pub async fn run(opts: BatchOptions) -> Result<()> {
 
     info!(
         total_success,
+        total_unchanged,
+        total_filtered,
         total_error,
         total = opts.urls.len(),
         "batch complete"
@@ -122,7 +129,10 @@ async fn do_fetch(
 }
 
 fn error_result(url: &str, format: &ContentFormat, err: &crate::Error) -> CrawlResult {
-    CrawlResult::failed(url, 0, format, &err.to_string())
+    match err {
+        crate::Error::Filtered(reason) => CrawlResult::filtered(url, 0, format, reason),
+        _ => CrawlResult::failed(url, 0, format, &err.to_string()),
+    }
 }
 
 async fn emit_results(results: &[CrawlResult], outputs: &[Arc<dyn CrawlOutput>]) -> Result<()> {

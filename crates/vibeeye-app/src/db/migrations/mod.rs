@@ -42,6 +42,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "013_crawl_url_attempt_requested_url",
         include_str!("013_crawl_url_attempt_requested_url.surql"),
     ),
+    (
+        "014_crawl_outcomes",
+        include_str!("014_crawl_outcomes.surql"),
+    ),
 ];
 
 /// Run all pending migrations in order.
@@ -108,10 +112,7 @@ mod tests {
             .await?;
         run_all(&db).await?;
         run_all(&db).await?;
-        assert_eq!(
-            get_version(&db).await?,
-            "013_crawl_url_attempt_requested_url"
-        );
+        assert_eq!(get_version(&db).await?, "014_crawl_outcomes");
         Ok(())
     }
 
@@ -134,10 +135,7 @@ mod tests {
         assert_eq!(get_version(&db).await?, "", "legacy DB has no version");
 
         run_all(&db).await?;
-        assert_eq!(
-            get_version(&db).await?,
-            "013_crawl_url_attempt_requested_url"
-        );
+        assert_eq!(get_version(&db).await?, "014_crawl_outcomes");
         Ok(())
     }
 

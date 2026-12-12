@@ -25,6 +25,8 @@ pub struct CrawlResult {
     pub title: Option<String>,
     pub links_found: usize,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_reason: Option<String>,
     pub http_status: Option<u16>,
     pub local_storage: Option<HashMap<String, String>>,
     pub meta: Option<serde_json::Value>,
@@ -60,6 +62,7 @@ impl CrawlResult {
             title: None,
             links_found: 0,
             error: Some(error.to_string()),
+            filter_reason: None,
             http_status: None,
             local_storage: None,
             meta: None,
@@ -68,6 +71,40 @@ impl CrawlResult {
             etag: None,
             last_modified: None,
             unchanged: false,
+        }
+    }
+
+    pub fn filtered(url: &str, depth: u32, format: &ContentFormat, reason: &str) -> Self {
+        Self {
+            url: url.to_string(),
+            requested_url: String::new(),
+            depth,
+            content: String::new(),
+            format: format.as_str().to_string(),
+            title: None,
+            links_found: 0,
+            error: None,
+            filter_reason: Some(reason.to_string()),
+            http_status: None,
+            local_storage: None,
+            meta: None,
+            links: Vec::new(),
+            content_hash: None,
+            etag: None,
+            last_modified: None,
+            unchanged: false,
+        }
+    }
+
+    pub fn status(&self) -> &'static str {
+        if self.error.is_some() {
+            "failed"
+        } else if self.filter_reason.is_some() {
+            "filtered"
+        } else if self.unchanged {
+            "unchanged"
+        } else {
+            "indexed"
         }
     }
 
@@ -92,6 +129,7 @@ impl CrawlResult {
             title: capture.title.clone(),
             links_found,
             error: Some(error.to_string()),
+            filter_reason: None,
             http_status: capture.http_status,
             local_storage: capture.local_storage.clone(),
             meta,
@@ -118,6 +156,8 @@ pub struct PageFreshness {
 pub struct JobStats {
     pub total: usize,
     pub successful: usize,
+    pub unchanged: usize,
+    pub filtered: usize,
     pub errors: usize,
     /// True when the crawl itself failed (e.g. a sink error).
     pub failed: bool,
@@ -180,7 +220,7 @@ impl CrawlOutput for UrlListOutput {
             })?;
 
         for result in results {
-            if result.error.is_none() {
+            if result.error.is_none() && result.filter_reason.is_none() {
                 let line = format!("{}\n", result.url);
                 file.write_all(line.as_bytes())
                     .await
@@ -260,6 +300,9 @@ impl CrawlOutput for DirectoryOutput {
         }
 
         for result in results {
+            if result.filter_reason.is_some() {
+                continue;
+            }
             state.next_index += 1;
             let filename = format!("{:04}.{}", state.next_index, self.ext);
             let filepath = self.dir.join(&filename);
@@ -289,6 +332,7 @@ pub fn build_manifest_entry(result: &CrawlResult, filename: &str) -> serde_json:
         "title": result.title,
         "links_found": result.links_found,
         "error": result.error,
+        "filter_reason": result.filter_reason,
     })
 }
 
@@ -316,6 +360,7 @@ mod tests {
             title: None,
             links_found: 0,
             error: None,
+            filter_reason: None,
             http_status: Some(200),
             local_storage: None,
             meta: None,

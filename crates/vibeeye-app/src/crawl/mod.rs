@@ -27,7 +27,9 @@ pub mod validator;
 pub use crate::output;
 pub use crate::output::{CrawlResult, build_manifest_entry, write_manifest};
 pub use language::LanguagePolicy;
-pub use links::{extract_links, extract_markdown_links, is_same_origin, is_same_site, normalize_url};
+pub use links::{
+    extract_links, extract_markdown_links, is_same_origin, is_same_site, normalize_url,
+};
 pub use rules::UrlRules;
 
 /// Options that drive a crawl job.
@@ -88,6 +90,8 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
     let mut results: Vec<CrawlResult> = Vec::new();
     let mut total_crawled = 0usize;
     let mut total_successful = 0usize;
+    let mut total_unchanged = 0usize;
+    let mut total_filtered = 0usize;
     let mut total_errors = 0usize;
 
     let mut session = BrowserSession::queued()
@@ -114,6 +118,11 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         }
         let robots = &robots_cache[&url_origin];
         if !should_crawl_page(depth, &url, robots, &opts) {
+            let result = CrawlResult::filtered(&url, depth, &opts.format, "robots");
+            total_crawled += 1;
+            total_filtered += 1;
+            results.push(result);
+            info!(url = %url, depth = depth, queue_size = queue.len(), completed = total_crawled, "filtered page");
             continue;
         }
 
@@ -134,10 +143,11 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         )
         .await;
         total_crawled += 1;
-        if result.error.is_some() {
-            total_errors += 1;
-        } else {
-            total_successful += 1;
+        match result.status() {
+            "failed" => total_errors += 1,
+            "filtered" => total_filtered += 1,
+            "unchanged" => total_unchanged += 1,
+            _ => total_successful += 1,
         }
         results.push(result);
         info!(
@@ -200,6 +210,8 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         crate::output::JobStats {
             total: total_crawled,
             successful: total_successful,
+            unchanged: total_unchanged,
+            filtered: total_filtered,
             errors: total_errors,
             failed,
         },
@@ -212,6 +224,8 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
     info!(
         total = total_crawled,
         successful = total_successful,
+        unchanged = total_unchanged,
+        filtered = total_filtered,
         errors = total_errors,
         "crawl complete"
     );
@@ -250,7 +264,7 @@ async fn crawl_one_page(
         )
     {
         tracing::debug!(%url, %reason, "skipped by language policy");
-        return error_result(url, depth, &opts.format, &crate::Error::Extraction(reason));
+        return CrawlResult::filtered(url, depth, &opts.format, &reason);
     }
 
     // Incremental crawl, layer 1 (6.7): if a freshness-tracking sink knows
@@ -292,6 +306,7 @@ async fn crawl_one_page(
                         title: None,
                         links_found,
                         error: None,
+                        filter_reason: None,
                         http_status: Some(meta.status),
                         local_storage: None,
                         meta: None,
@@ -323,6 +338,7 @@ async fn crawl_one_page(
             title: capture.title,
             links_found: 0,
             error: Some(reason),
+            filter_reason: None,
             http_status: capture.http_status,
             local_storage: capture.local_storage,
             meta: None,

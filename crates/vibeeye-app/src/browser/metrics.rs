@@ -218,7 +218,7 @@ impl RestartReason {
 
 /// Get current process memory usage in MB
 pub fn get_process_memory_mb() -> Option<u64> {
-    let mut sys = System::new();
+    let mut sys = System::new().ok()?;
     sys.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::Some(&[sysinfo::get_current_pid().ok()?]),
         true,
@@ -234,7 +234,7 @@ pub fn get_process_memory_mb() -> Option<u64> {
 
 /// Get available system memory in MB
 pub fn get_available_memory_mb() -> Option<u64> {
-    let mut sys = System::new();
+    let mut sys = System::new().ok()?;
     sys.refresh_memory_specifics(sysinfo::MemoryRefreshKind::everything());
 
     Some(sys.available_memory() / 1024 / 1024)
@@ -242,7 +242,7 @@ pub fn get_available_memory_mb() -> Option<u64> {
 
 /// Get total system memory in MB
 pub fn get_total_memory_mb() -> Option<u64> {
-    let mut sys = System::new();
+    let mut sys = System::new().ok()?;
     sys.refresh_memory_specifics(sysinfo::MemoryRefreshKind::everything());
 
     Some(sys.total_memory() / 1024 / 1024)

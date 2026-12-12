@@ -88,7 +88,7 @@ mod tests {
             orphan_chunk_count: 0,
             actionable_count: findings.len(),
             actionable: findings,
-            already_handled: Vec::new(),
+            filtered: Vec::new(),
             diagnostics: Vec::new(),
         }
     }

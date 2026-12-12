@@ -39,6 +39,18 @@ impl Chunker {
         }
     }
 
+    fn build_chunker(&self) -> chunkedrs::Chunker {
+        let encoding = match &self.tokenizer {
+            Tokenizer::Cl100kBase => "cl100k_base",
+            Tokenizer::Model(model_name) => {
+                infer_encoding_from_model(model_name).unwrap_or("cl100k_base")
+            }
+        };
+        chunkedrs::Chunker::for_encoding(encoding)
+            .or_else(|_| chunkedrs::Chunker::for_encoding("cl100k_base"))
+            .unwrap_or_else(|_| chunkedrs::Chunker::new())
+    }
+
     /// Split markdown content into token-accurate chunks.
     ///
     /// Uses chunkedrs with markdown-aware splitting that:
@@ -46,27 +58,12 @@ impl Chunker {
     /// - Preserves heading ancestry in metadata
     /// - Guarantees no chunk exceeds target_tokens
     pub fn chunk(&self, content: &str) -> Vec<Chunk> {
-        // Use chunkedrs markdown splitter for heading-aware chunking
-        let mut chunker = chunkedrs::chunk(content);
-
-        // Configure tokenizer
-        match &self.tokenizer {
-            Tokenizer::Cl100kBase => {
-                // cl100k_base is the default for most embedding models
-            }
-            Tokenizer::Model(model_name) => {
-                // Try to auto-detect encoding from model name
-                if let Some(encoding) = infer_encoding_from_model(model_name) {
-                    chunker = chunker.encoding(encoding);
-                }
-            }
-        }
-
+        let chunker = self.build_chunker();
         let result = chunker
             .max_tokens(self.target_tokens)
             .overlap(self.overlap_tokens)
             .markdown()
-            .split();
+            .split(content);
 
         // Filter degenerate micro-chunks: punctuation-only fragments are
         // dropped; short-but-real fragments merge into the previous chunk so
@@ -86,8 +83,8 @@ impl Chunker {
                 continue;
             }
             merged.push(Chunk {
-                text: c.content,
-                heading_path: c.section_path,
+                text: c.content.to_string(),
+                heading_path: c.section_path.into_iter().map(str::to_owned).collect(),
                 chunk_index: 0,
             });
         }

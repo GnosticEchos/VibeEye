@@ -17,6 +17,34 @@ pub(crate) fn category(error: &str) -> String {
     }
 }
 
+pub(crate) fn legacy_filter_reason(error: &str) -> Option<&'static str> {
+    let lower = error.to_lowercase();
+    if lower.contains("language policy") {
+        Some("language-policy")
+    } else if lower.contains("skipped non-content") {
+        Some("non-content")
+    } else if lower.contains("skipped document type") {
+        Some("unsupported-document")
+    } else if lower.contains("excluded by rule") {
+        Some("url-rule")
+    } else if lower.contains("robots") {
+        Some("robots")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn filter_note(category: &str) -> &'static str {
+    match category {
+        "language-policy" => "filtered by the language policy; no exclusion rule needed",
+        "non-content" => "filtered by content-type policy; no page or chunk was created",
+        "unsupported-document" => "filtered because document extraction is unavailable",
+        "url-rule" => "filtered by a URL exclusion rule before persistence",
+        "robots" => "filtered by robots policy",
+        _ => "filtered by crawl policy",
+    }
+}
+
 pub(crate) fn note(category: &str) -> &'static str {
     match category {
         "language-policy" => "already rejected by the language policy; no exclusion rule needed",
