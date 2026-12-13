@@ -19,6 +19,7 @@ pub async fn export_group(
     group: &str,
     writer: &mut (dyn Write + Send),
 ) -> Result<()> {
+    super::util::validate_group(group).map_err(|error| anyhow::anyhow!(error))?;
     let count: Option<i64> = db
         .query("SELECT VALUE count() FROM ONLY (SELECT 1 FROM page:[$group]..=[$group, ..] LIMIT 1) GROUP ALL")
         .bind(("group", group.to_string()))
@@ -70,8 +71,12 @@ async fn export_pages(db: &DbClient, group: &str, writer: &mut (dyn Write + Send
             let title = escape_string(page["title"].as_str().unwrap_or(""));
             let url = escape_string(page["url"].as_str().unwrap_or(""));
             let depth = page["depth"].as_i64().unwrap_or(0);
-            let format = page["format"].as_str().unwrap_or("markdown");
-            let crawled_at = page["crawled_at"].as_str().unwrap_or("");
+            let format = escape_string(page["format"].as_str().unwrap_or("markdown"));
+            let crawled_at = page["crawled_at"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("d'{}'", escape_string(value)))
+                .unwrap_or_else(|| "NONE".to_string());
             let meta = match &page["meta"] {
                 serde_json::Value::Null => "NONE".to_string(),
                 v => serde_json::to_string(v).unwrap_or_else(|_| "NONE".to_string()),
@@ -90,7 +95,7 @@ async fn export_pages(db: &DbClient, group: &str, writer: &mut (dyn Write + Send
                 writer,
                 "UPSERT page:['{group}', '{url}'] SET `group` = '{group}', url = '{url}', title = '{title}', \
                  content = '{content}', depth = {depth}, format = '{format}', \
-                 crawled_at = d'{crawled_at}', meta = {meta}, etag = {etag}, \
+                 crawled_at = {crawled_at}, meta = {meta}, etag = {etag}, \
                  last_modified = {last_modified}, content_hash = {content_hash}, \
                  pipeline_version = {pipeline_version};",
             )?;
@@ -101,25 +106,31 @@ async fn export_pages(db: &DbClient, group: &str, writer: &mut (dyn Write + Send
 }
 
 async fn export_links(db: &DbClient, group: &str, writer: &mut (dyn Write + Send)) -> Result<()> {
-    let mut offset = 0usize;
+    let mut cursor =
+        surrealdb::types::RecordId::new("discovered", surrealdb::types::RecordIdKey::from(""));
     let mut total = 0usize;
     loop {
         let links: Vec<serde_json::Value> = db
             .query(
-                "SELECT in.url AS from_url, out.url AS to_url, anchor_text, discovered_at \
-                 FROM discovered WHERE `group` = $group AND in.url IS NOT NONE AND out.url IS NOT NONE \
-                 ORDER BY id LIMIT $limit START $offset",
+                "SELECT id, in.url AS from_url, out.url AS to_url, anchor_text, discovered_at \
+                 FROM discovered WHERE `group` = $group AND id > $cursor \
+                 AND in.url IS NOT NONE AND out.url IS NOT NONE \
+                 ORDER BY id LIMIT $limit",
             )
             .bind(("group", group.to_string()))
+            .bind(("cursor", cursor.clone()))
             .bind(("limit", PAGE_SIZE as i64))
-            .bind(("offset", offset as i64))
             .await?
             .take(0)?;
         if links.is_empty() {
             break;
         }
-        offset += links.len();
         total += links.len();
+        let last_id = links
+            .last()
+            .and_then(|link| link["id"].as_str())
+            .ok_or_else(|| anyhow::anyhow!("discovered export row is missing its id"))?;
+        cursor = surrealdb::types::RecordId::parse_simple(last_id)?;
 
         for link in &links {
             let from_url = escape_string(link["from_url"].as_str().unwrap_or(""));
@@ -128,7 +139,11 @@ async fn export_links(db: &DbClient, group: &str, writer: &mut (dyn Write + Send
                 serde_json::Value::Null => "NONE".to_string(),
                 v => format!("'{}'", escape_string(v.as_str().unwrap_or(""))),
             };
-            let discovered_at = link["discovered_at"].as_str().unwrap_or("");
+            let discovered_at = link["discovered_at"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("d'{}'", escape_string(value)))
+                .unwrap_or_else(|| "NONE".to_string());
 
             // Guarded RELATE: re-import skips edges that already exist
             // (idx_discovered_unique on in/out) instead of failing.
@@ -138,7 +153,7 @@ async fn export_links(db: &DbClient, group: &str, writer: &mut (dyn Write + Send
                  WHERE in = page:['{group}', '{from_url}'] AND out = page:['{group}', '{to_url}']) {{ \
                  RELATE page:['{group}', '{from_url}']->discovered->page:['{group}', '{to_url}'] \
                  SET `group` = '{group}', anchor_text = {anchor}, \
-                 discovered_at = d'{discovered_at}'; \
+                  discovered_at = {discovered_at}; \
                  }};",
             )?;
         }
@@ -183,7 +198,11 @@ async fn export_chunks(db: &DbClient, group: &str, writer: &mut (dyn Write + Sen
             let embedding = serde_json::to_string(&chunk["embedding"]).unwrap_or_default();
             let model = escape_string(chunk["model"].as_str().unwrap_or(""));
             let dimensions = chunk["dimensions"].as_i64().unwrap_or(0);
-            let created_at = chunk["created_at"].as_str().unwrap_or("");
+            let created_at = chunk["created_at"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(|value| format!("d'{}'", escape_string(value)))
+                .unwrap_or_else(|| "NONE".to_string());
 
             writeln!(
                 writer,
@@ -191,7 +210,7 @@ async fn export_chunks(db: &DbClient, group: &str, writer: &mut (dyn Write + Sen
                  page = page:['{group}', '{page_url}'], \
                  chunk_index = {chunk_index}, chunk_text = '{chunk_text}', \
                  heading_path = {heading_path}, embedding = {embedding}, model = '{model}', \
-                 dimensions = {dimensions}, created_at = d'{created_at}';",
+                 dimensions = {dimensions}, created_at = {created_at};",
             )?;
         }
     }

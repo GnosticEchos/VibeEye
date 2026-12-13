@@ -110,6 +110,7 @@ pub(crate) fn extract_and_build(
             links_found,
             error: None,
             filter_reason: None,
+            backend: None,
             http_status: capture.http_status,
             local_storage: capture.local_storage,
             meta,

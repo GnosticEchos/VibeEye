@@ -91,6 +91,7 @@ impl DbClient {
     /// Hybrid search (cascade): BM25 pre-filter on pages, then KNN on their
     /// chunks. BM25 gating means vector recall cannot recover pages BM25
     /// missed — use `rrf_search` for independent retrieval + rank fusion.
+    #[allow(clippy::mutable_key_type)]
     pub async fn hybrid_search(
         &self,
         group: Option<&str>,
@@ -113,8 +114,8 @@ impl DbClient {
             return Ok(Vec::new());
         }
 
-        let bm25_scores: std::collections::HashMap<String, f64> =
-            hits.iter().map(|h| (h.url.clone(), h.score)).collect();
+        let bm25_scores: std::collections::HashMap<surrealdb::types::RecordId, f64> =
+            hits.iter().map(|h| (h.id.clone(), h.score)).collect();
         let page_ids: Vec<surrealdb::types::RecordId> = hits.iter().map(|h| h.id.clone()).collect();
         // Adaptive (7.3): small candidate pools rank exactly (no HNSW walk);
         // large pools use the index. Threshold from benchmarks, not guesses.
@@ -134,6 +135,7 @@ impl DbClient {
     /// reciprocal rank over page IDs. Vector candidates are aggregated to
     /// pages (best chunk per page) before fusion so chunk-heavy pages cannot
     /// crowd the fused list.
+    #[allow(clippy::mutable_key_type)]
     pub async fn rrf_search(
         &self,
         group: Option<&str>,
@@ -156,8 +158,8 @@ impl DbClient {
         // Independent path 1: BM25 page ranking.
         let bm25_hits = self.bm25_candidates(group, text_query, bm25_limit).await?;
         tracing::debug!(bm25_candidates = bm25_hits.len(), "bm25 path done");
-        let bm25_scores: std::collections::HashMap<String, f64> =
-            bm25_hits.iter().map(|h| (h.url.clone(), h.score)).collect();
+        let bm25_scores: std::collections::HashMap<surrealdb::types::RecordId, f64> =
+            bm25_hits.iter().map(|h| (h.id.clone(), h.score)).collect();
 
         // Independent path 2: vector chunks over the whole group, aggregated
         // to one best chunk per page.
@@ -169,51 +171,51 @@ impl DbClient {
                 None,
             )
             .await?;
-        let mut best_per_page: std::collections::HashMap<String, (f64, serde_json::Value)> =
-            std::collections::HashMap::new();
+        let mut best_per_page: std::collections::HashMap<
+            surrealdb::types::RecordId,
+            (f64, serde_json::Value),
+        > = std::collections::HashMap::new();
         for v in &vec_raw {
-            let Some(url) = v["page_url"].as_str() else {
+            let Some(page_id) = page_id_from_row(v) else {
                 continue;
             };
             let dist = v["vector_distance"].as_f64().unwrap_or(f64::MAX);
-            match best_per_page.get(url) {
+            match best_per_page.get(&page_id) {
                 Some((d, _)) if *d <= dist => {}
                 _ => {
-                    best_per_page.insert(url.to_string(), (dist, v.clone()));
+                    best_per_page.insert(page_id, (dist, v.clone()));
                 }
             }
         }
         tracing::debug!(vector_pages = best_per_page.len(), "vector path done");
-        let mut vec_ranked: Vec<(&String, f64)> = best_per_page
+        let mut vec_ranked: Vec<(surrealdb::types::RecordId, f64)> = best_per_page
             .iter()
-            .map(|(url, (d, _))| (url, *d))
+            .map(|(page_id, (d, _))| (page_id.clone(), *d))
             .collect();
         vec_ranked.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
 
         // RRF fusion over page URLs (stable across ID string formats).
-        let mut fused: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+        let mut fused: std::collections::HashMap<surrealdb::types::RecordId, f64> =
+            std::collections::HashMap::new();
         for (rank, hit) in bm25_hits.iter().enumerate() {
-            *fused.entry(hit.url.clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
+            *fused.entry(hit.id.clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
         }
-        for (rank, (url, _)) in vec_ranked.iter().enumerate() {
-            *fused.entry((*url).clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
+        for (rank, (page_id, _)) in vec_ranked.iter().enumerate() {
+            *fused.entry(page_id.clone()).or_default() += 1.0 / (RRF_K + rank as f64 + 1.0);
         }
-        let bm25_by_url: std::collections::HashMap<String, &PageHit> =
-            bm25_hits.iter().map(|h| (h.url.clone(), h)).collect();
-        let mut ranked: Vec<(String, f64)> = fused.into_iter().collect();
+        let bm25_by_id: std::collections::HashMap<surrealdb::types::RecordId, &PageHit> =
+            bm25_hits.iter().map(|h| (h.id.clone(), h)).collect();
+        let mut ranked: Vec<(surrealdb::types::RecordId, f64)> = fused.into_iter().collect();
         ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         ranked.truncate(limit);
 
         // Hydrate: best vector chunk when available; otherwise the page's
         // first chunk (BM25-only hits).
         let mut results = Vec::new();
-        let mut expand_keys: Vec<(String, i32, surrealdb::types::RecordId)> = Vec::new();
-        for (url, _rrf) in ranked {
-            let (url, title, chunk_text, heading_path, chunk_index, vdist, page_id, crawled_at) =
-                if let Some((dist, v)) = best_per_page.get(&url) {
-                    let Some(pid) = page_id_from_row(v) else {
-                        continue;
-                    };
+        let mut expand_keys: Vec<(Option<surrealdb::types::RecordId>, i32)> = Vec::new();
+        for (page_id, _rrf) in ranked {
+            let (url, title, chunk_text, heading_path, chunk_index, vdist, crawled_at) =
+                if let Some((dist, v)) = best_per_page.get(&page_id) {
                     (
                         v["page_url"].as_str().unwrap_or("").to_string(),
                         v["page_title"].as_str().map(|t| t.to_string()),
@@ -223,11 +225,9 @@ impl DbClient {
                         ),
                         v["chunk_index"].as_i64().unwrap_or(0) as i32,
                         Some(*dist),
-                        pid,
                         parse_crawled_at(&v["crawled_at"]),
                     )
-                } else if let Some(hit) = bm25_by_url.get(&url) {
-                    // BM25-only page: hydrate its first chunk by direct key.
+                } else if let Some(hit) = bm25_by_id.get(&page_id) {
                     let (first, headings, crawled) =
                         self.first_chunk_text(&hit.id).await.unwrap_or_default();
                     (
@@ -237,20 +237,19 @@ impl DbClient {
                         clean_heading_path(headings),
                         0,
                         None,
-                        hit.id.clone(),
                         crawled,
                     )
                 } else {
                     continue;
                 };
-            expand_keys.push((url.clone(), chunk_index, page_id));
+            expand_keys.push((Some(page_id.clone()), chunk_index));
             results.push(crate::db::models::HybridResult {
-                page_url: url.clone(),
+                page_url: url,
                 page_title: title,
                 chunk_text,
                 heading_path,
                 chunk_index,
-                bm25_score: bm25_scores.get(&url).copied(),
+                bm25_score: bm25_scores.get(&page_id).copied(),
                 vector_distance: vdist,
                 expanded_text: String::new(),
                 crawled_at,
@@ -287,21 +286,23 @@ impl DbClient {
         ))
     }
 
+    #[allow(clippy::mutable_key_type)]
     async fn assemble_hybrid_results(
         &self,
         raw: Vec<serde_json::Value>,
-        bm25_scores: &std::collections::HashMap<String, f64>,
+        bm25_scores: &std::collections::HashMap<surrealdb::types::RecordId, f64>,
     ) -> Result<Vec<crate::db::models::HybridResult>> {
         let (results, keys) = Self::extract_hybrid_rows(&raw, bm25_scores);
         self.apply_expansions(results, &keys).await
     }
 
+    #[allow(clippy::mutable_key_type)]
     fn extract_hybrid_rows(
         raw: &[serde_json::Value],
-        bm25_scores: &std::collections::HashMap<String, f64>,
+        bm25_scores: &std::collections::HashMap<surrealdb::types::RecordId, f64>,
     ) -> (
         Vec<crate::db::models::HybridResult>,
-        Vec<(String, i32, surrealdb::types::RecordId)>,
+        Vec<(Option<surrealdb::types::RecordId>, i32)>,
     ) {
         let mut results = Vec::new();
         let mut keys = Vec::new();
@@ -311,28 +312,30 @@ impl DbClient {
                 Err(_) => continue,
             };
             hr.heading_path = clean_heading_path(hr.heading_path);
-            hr.bm25_score = bm25_scores.get(&hr.page_url).copied();
-            if let Some(pid) = page_id_from_row(v) {
-                keys.push((hr.page_url.clone(), hr.chunk_index, pid));
-            }
+            let page_id = page_id_from_row(v);
+            hr.bm25_score = page_id
+                .as_ref()
+                .and_then(|page_id| bm25_scores.get(page_id).copied());
+            keys.push((page_id, hr.chunk_index));
             results.push(hr);
         }
         (results, keys)
     }
 
+    #[allow(clippy::mutable_key_type)]
     async fn apply_expansions(
         &self,
         mut results: Vec<crate::db::models::HybridResult>,
-        keys: &[(String, i32, surrealdb::types::RecordId)],
+        keys: &[(Option<surrealdb::types::RecordId>, i32)],
     ) -> Result<Vec<crate::db::models::HybridResult>> {
         if keys.is_empty() {
             return Ok(results);
         }
         let expanded = self.expand_chunks(keys).await?;
-        for hr in results.iter_mut() {
-            hr.expanded_text = expanded
-                .get(&(hr.page_url.clone(), hr.chunk_index))
-                .cloned()
+        for (hr, (page_id, chunk_index)) in results.iter_mut().zip(keys.iter()) {
+            hr.expanded_text = page_id
+                .as_ref()
+                .and_then(|page_id| expanded.get(&(page_id.clone(), *chunk_index)).cloned())
                 .unwrap_or_else(|| hr.chunk_text.clone());
         }
         Ok(results)
@@ -384,7 +387,9 @@ impl DbClient {
         let sql = Self::knn_chunk_sql(limit, ef, "vector_distance", &conditions);
 
         let mut q = self.query(&sql).bind(("embedding", embedding.to_vec()));
-        if let Some(g) = group {
+        if page_ids.is_none()
+            && let Some(g) = group
+        {
             q = q.bind(("group", g.to_string()));
         }
         if let Some(ids) = page_ids {
@@ -425,7 +430,9 @@ impl DbClient {
              FROM chunk{cond}"
         );
         let mut q = self.query(&sql);
-        if let Some(g) = group {
+        if page_ids.is_none()
+            && let Some(g) = group
+        {
             q = q.bind(("group", g.to_string()));
         }
         if let Some(ids) = page_ids {

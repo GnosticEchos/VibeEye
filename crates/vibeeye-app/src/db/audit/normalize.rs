@@ -1,11 +1,7 @@
 use std::collections::BTreeSet;
 use url::Url;
 
-pub(crate) const LOCALE_SEGMENTS: &[&str] = &[
-    "ar", "bg", "bn", "ca", "cs", "da", "de", "el", "en", "es", "et", "fa", "fi", "fr", "he", "hi",
-    "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "ms", "nl", "no", "pl", "pt", "ro", "ru", "sk",
-    "sl", "sr", "sv", "th", "tr", "uk", "vi", "zh", "zh-cn", "zh-tw", "pt-br", "en-us", "en-gb",
-];
+use crate::language_codes::is_locale_segment;
 
 pub(crate) const ASSET_EXTENSIONS: &[&str] = &[
     "7z", "csv", "doc", "docx", "gz", "json", "md", "pdf", "ppt", "pptx", "rar", "rss", "tar",
@@ -91,7 +87,7 @@ pub(crate) fn shape(url: &str) -> Option<UrlShape> {
     }
     let locale = segments.iter().take(3).find_map(|segment| {
         let lower = segment.to_ascii_lowercase();
-        LOCALE_SEGMENTS.contains(&lower.as_str()).then_some(lower)
+        is_locale_segment(&lower).then_some(lower)
     });
     let extension = segments.last().and_then(|segment| extension(segment));
     Some(UrlShape {

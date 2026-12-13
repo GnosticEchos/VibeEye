@@ -22,7 +22,15 @@ impl SurrealOutput {
         page_ids: &HashMap<String, RecordId>,
         config: &crate::config::embeddings::EmbeddingConfig,
     ) -> anyhow::Result<()> {
-        let provider = std::sync::Arc::new(crate::embed::EmbeddingProvider::new(config)?);
+        let provider = self
+            .embed_provider
+            .get_or_try_init(|| async {
+                anyhow::Ok(std::sync::Arc::new(crate::embed::EmbeddingProvider::new(
+                    config,
+                )?))
+            })
+            .await?
+            .clone();
 
         let entries = self.prepare_chunks(results, page_ids, config).await;
         if entries.is_empty() {
@@ -213,7 +221,7 @@ impl SurrealOutput {
                     })
                     .collect();
 
-                progress.lock().unwrap().inc(records.len() as u64);
+                progress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).inc(records.len() as u64);
                 tracing::debug!(
                     batch_idx,
                     record_count = records.len(),
@@ -320,7 +328,10 @@ impl SurrealOutput {
             }
         }
         if !failed.is_empty() {
-            progress.lock().unwrap().finish();
+            progress
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .finish();
             monitor.report();
             return Err(anyhow::anyhow!(
                 "chunk replacement failed for {} page(s); previous chunks were preserved: {}",
@@ -329,7 +340,10 @@ impl SurrealOutput {
             ));
         }
 
-        progress.lock().unwrap().finish();
+        progress
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .finish();
         monitor.report();
         Ok(total_inserted.load(std::sync::atomic::Ordering::Relaxed))
     }

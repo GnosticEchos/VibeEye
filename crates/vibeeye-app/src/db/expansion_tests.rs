@@ -38,6 +38,7 @@ fn chunk_with_path(
 }
 
 #[cfg(feature = "embeddings")]
+#[allow(clippy::mutable_key_type)]
 #[tokio::test]
 async fn test_expansion_returns_whole_section() -> Result<()> {
     let db = DbClient::connect_mem().await?;
@@ -75,31 +76,32 @@ async fn test_expansion_returns_whole_section() -> Result<()> {
     .await?;
 
     let keys = vec![
-        ("https://example.com/doc".to_string(), 3, pid.clone()),
-        ("https://example.com/doc".to_string(), 0, pid.clone()),
-        ("https://example.com/doc".to_string(), 5, pid.clone()),
+        (Some(pid.clone()), 3),
+        (Some(pid.clone()), 0),
+        (Some(pid.clone()), 5),
     ];
     let expanded = db.expand_chunks(&keys).await?;
 
     // Hit in section B gets ALL of B (2..4), not just ±1, and none of A.
-    let b_text = &expanded[&("https://example.com/doc".to_string(), 3)];
+    let b_text = &expanded[&(pid.clone(), 3)];
     assert!(
         b_text.contains("beta one") && b_text.contains("beta two") && b_text.contains("beta three")
     );
     assert!(!b_text.contains("alpha"), "must not cross section boundary");
 
     // Hit in section A gets all of A only.
-    let a_text = &expanded[&("https://example.com/doc".to_string(), 0)];
+    let a_text = &expanded[&(pid.clone(), 0)];
     assert!(a_text.contains("alpha one") && a_text.contains("alpha two"));
     assert!(!a_text.contains("beta"));
 
     // Heading-less hit falls back to ±1 (chunk 4 + 5).
-    let tail = &expanded[&("https://example.com/doc".to_string(), 5)];
+    let tail = &expanded[&(pid.clone(), 5)];
     assert!(tail.contains("tail text") && tail.contains("beta three"));
     Ok(())
 }
 
 #[cfg(feature = "embeddings")]
+#[allow(clippy::mutable_key_type)]
 #[tokio::test]
 async fn test_expansion_oversized_section_falls_back_to_window() -> Result<()> {
     let db = DbClient::connect_mem().await?;
@@ -130,9 +132,9 @@ async fn test_expansion_oversized_section_falls_back_to_window() -> Result<()> {
         .collect();
     db.insert_chunks(&chunks).await?;
 
-    let keys = vec![("https://example.com/big".to_string(), 15, pid.clone())];
+    let keys = vec![(Some(pid.clone()), 15)];
     let expanded = db.expand_chunks(&keys).await?;
-    let text = &expanded[&("https://example.com/big".to_string(), 15)];
+    let text = &expanded[&(pid.clone(), 15)];
     assert!(text.contains("piece 13") && text.contains("piece 17"));
     assert!(
         !text.contains("piece 12") && !text.contains("piece 18"),

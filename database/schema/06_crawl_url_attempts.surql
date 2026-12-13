@@ -7,6 +7,7 @@ DEFINE FIELD IF NOT EXISTS depth ON crawl_url_attempt TYPE int PERMISSIONS FULL;
 DEFINE FIELD IF NOT EXISTS http_status ON crawl_url_attempt TYPE none | int PERMISSIONS FULL;
 DEFINE FIELD IF NOT EXISTS error ON crawl_url_attempt TYPE none | string PERMISSIONS FULL;
 DEFINE FIELD IF NOT EXISTS filter_reason ON crawl_url_attempt TYPE none | string PERMISSIONS FULL;
+DEFINE FIELD IF NOT EXISTS failure_category ON crawl_url_attempt TYPE none | string PERMISSIONS FULL;
 DEFINE FIELD IF NOT EXISTS backend ON crawl_url_attempt TYPE none | string PERMISSIONS FULL;
 DEFINE FIELD IF NOT EXISTS index_status ON crawl_url_attempt TYPE string PERMISSIONS FULL;
 DEFINE FIELD IF NOT EXISTS page ON crawl_url_attempt TYPE none | record<page>

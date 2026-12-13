@@ -4,6 +4,8 @@ use anyhow::Result;
 use surrealdb::Surreal;
 use surrealdb::engine::any::Any;
 
+const NON_TRANSACTIONAL_MIGRATIONS: &[&str] = &["006_chunk_identity"];
+
 pub const MIGRATIONS: &[(&str, &str)] = &[
     ("001_initial", include_str!("001_initial.surql")),
     ("002_add_chunks", include_str!("002_add_chunks.surql")),
@@ -43,12 +45,36 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         include_str!("013_crawl_url_attempt_requested_url.surql"),
     ),
     (
-        "015_chunk_replacement_staging",
+        "014_crawl_outcomes",
         include_str!("014_crawl_outcomes.surql"),
     ),
     (
         "015_chunk_replacement_staging",
         include_str!("015_chunk_replacement_staging.surql"),
+    ),
+    (
+        "016_chunk_replacement_staging_repair",
+        include_str!("016_chunk_replacement_staging_repair.surql"),
+    ),
+    (
+        "017_failure_categories",
+        include_str!("017_failure_categories.surql"),
+    ),
+    (
+        "018_failure_category_case_repair",
+        include_str!("018_failure_category_case_repair.surql"),
+    ),
+    (
+        "019_failure_category_case_repair",
+        include_str!("019_failure_category_case_repair.surql"),
+    ),
+    (
+        "020_failure_category_case_repair",
+        include_str!("020_failure_category_case_repair.surql"),
+    ),
+    (
+        "021_failure_category_http_precedence",
+        include_str!("021_failure_category_http_precedence.surql"),
     ),
 ];
 
@@ -74,9 +100,23 @@ pub async fn run_all(db: &Surreal<Any>) -> Result<()> {
         // Compare versions lexicographically (001 < 002)
         if name > &current.as_str() {
             tracing::info!(migration = name, "applying schema migration");
-            let response = db.query(*sql).await?;
-            response.check()?;
-            set_version(db, name).await?;
+            if NON_TRANSACTIONAL_MIGRATIONS.contains(name) {
+                let response = db.query(*sql).await?;
+                response.check()?;
+                set_version(db, name).await?;
+            } else {
+                let statement = format!(
+                    "BEGIN;
+                     {sql}
+                     UPSERT db_metadata:schema_version SET key = 'schema_version', value = $version, updated_at = time::now();
+                     COMMIT;"
+                );
+                let response = db
+                    .query(statement)
+                    .bind(("version", name.to_string()))
+                    .await?;
+                response.check()?;
+            }
         }
     }
 
@@ -108,6 +148,21 @@ async fn set_version(db: &Surreal<Any>, version: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn migration_names_are_unique_and_ordered() {
+        let names: Vec<&str> = MIGRATIONS.iter().map(|(name, _)| *name).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            names, sorted,
+            "migrations must be lexicographically ordered"
+        );
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "migration names must be unique");
+    }
+
     #[tokio::test]
     async fn test_bootstrap_is_idempotent() -> Result<()> {
         let db = surrealdb::engine::any::connect("mem://").await?;
@@ -116,7 +171,10 @@ mod tests {
             .await?;
         run_all(&db).await?;
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "015_chunk_replacement_staging");
+        assert_eq!(
+            get_version(&db).await?,
+            "021_failure_category_http_precedence"
+        );
         Ok(())
     }
 
@@ -139,7 +197,10 @@ mod tests {
         assert_eq!(get_version(&db).await?, "", "legacy DB has no version");
 
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "015_chunk_replacement_staging");
+        assert_eq!(
+            get_version(&db).await?,
+            "021_failure_category_http_precedence"
+        );
         Ok(())
     }
 
@@ -234,6 +295,7 @@ mod tests {
         assert!(chunk.get("embedding.*").is_some(), "embedding element type");
 
         let crawl_url = fields(&db, "crawl_url").await?;
+        assert!(crawl_url.get("failure_category").is_some());
         assert!(
             crawl_url["page"]
                 .as_str()
@@ -249,6 +311,27 @@ mod tests {
             "page.meta must be any: {:?}",
             page["meta"]
         );
+
+        let stage = fields(&db, "chunk_stage").await?;
+        assert!(
+            stage["page"]
+                .as_str()
+                .unwrap_or("")
+                .contains("REFERENCE ON DELETE CASCADE"),
+            "chunk_stage.page must cascade: {:?}",
+            stage["page"]
+        );
+        assert!(stage.get("generation").is_some());
+        assert!(stage.get("embedding.*").is_some());
+
+        let attempt = fields(&db, "crawl_url_attempt").await?;
+        assert!(attempt.get("requested_url").is_some());
+        assert!(attempt.get("filter_reason").is_some());
+        assert!(attempt.get("failure_category").is_some());
+
+        let job = fields(&db, "crawl_job").await?;
+        assert!(job.get("unchanged").is_some());
+        assert!(job.get("filtered").is_some());
         Ok(())
     }
 }

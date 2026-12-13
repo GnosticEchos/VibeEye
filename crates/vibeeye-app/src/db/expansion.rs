@@ -22,10 +22,11 @@ impl DbClient {
     /// - empty heading path → ±1 chunk window
     /// - section larger than MAX_SECTION_CHUNKS → ±2 chunk window
     /// - total expansion capped at MAX_EXPANSION_CHARS
+    #[allow(clippy::mutable_key_type)]
     pub(super) async fn expand_chunks(
         &self,
-        keys: &[(String, i32, surrealdb::types::RecordId)],
-    ) -> Result<std::collections::HashMap<(String, i32), String>> {
+        keys: &[(Option<surrealdb::types::RecordId>, i32)],
+    ) -> Result<std::collections::HashMap<(surrealdb::types::RecordId, i32), String>> {
         /// Sections up to this many chunks are expanded whole (~8k tokens).
         const MAX_SECTION_CHUNKS: i64 = 20;
         /// Hard cap per expanded window (chars).
@@ -39,8 +40,10 @@ impl DbClient {
         // Unique pages: one skeleton range read each (no chunk_text — huge
         // pages stay cheap; text is fetched only for selected windows).
         let mut pages: Vec<&surrealdb::types::RecordId> = Vec::new();
-        for (_, _, pid) in keys {
-            if !pages.contains(&pid) {
+        for (pid, _) in keys {
+            if let Some(pid) = pid
+                && !pages.contains(&pid)
+            {
                 pages.push(pid);
             }
         }
@@ -80,9 +83,10 @@ impl DbClient {
         // key position -> ordered window chunk indices.
         let mut windows: Vec<Vec<i64>> = Vec::with_capacity(keys.len());
         let mut wanted: Vec<surrealdb::types::RecordId> = Vec::new();
-        for (_, idx, pid) in keys {
+        for (pid, idx) in keys {
             let mut window: Vec<i64> = Vec::new();
-            if let Some(rows) = by_page.get(pid)
+            if let Some(pid) = pid
+                && let Some(rows) = by_page.get(pid)
                 && let Some(pos) = rows.iter().position(|(i, _)| *i == *idx as i64)
             {
                 let hit_path = &rows[pos].1;
@@ -149,7 +153,10 @@ impl DbClient {
             texts.insert(cid, row.chunk_text);
         }
 
-        for ((url, idx, pid), window) in keys.iter().zip(&windows) {
+        for ((pid, idx), window) in keys.iter().zip(&windows) {
+            let Some(pid) = pid else {
+                continue;
+            };
             let mut text = String::new();
             for chunk_idx in window {
                 let Some(chunk_text) = texts.get(&super::ids::chunk_id(pid, *chunk_idx)) else {
@@ -171,7 +178,7 @@ impl DbClient {
                 text.push_str(addition);
             }
             if !text.is_empty() {
-                result.insert((url.clone(), *idx), text);
+                result.insert((pid.clone(), *idx), text);
             }
         }
         Ok(result)

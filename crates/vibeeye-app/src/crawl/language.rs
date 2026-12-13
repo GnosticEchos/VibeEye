@@ -20,6 +20,9 @@
 
 use std::collections::BTreeSet;
 
+use crate::language_codes::is_locale_segment;
+use url::Url;
+
 /// Country codes people reach for that are not ISO 639-1 language codes.
 /// Only unambiguous ones are mapped — `uk` stays Ukrainian per ISO 639-1.
 const ALIASES: &[(&str, &str)] = &[
@@ -186,6 +189,28 @@ impl LanguagePolicy {
         self.allowed.is_some()
     }
 
+    pub fn path_rejection(&self, url: &str) -> Option<String> {
+        let allowed = self.allowed.as_ref()?;
+        let parsed = Url::parse(url).ok()?;
+        let locale = parsed.path_segments().and_then(|segments| {
+            segments
+                .filter(|segment| !segment.is_empty())
+                .take(3)
+                .find_map(|segment| {
+                    let lower = segment.to_ascii_lowercase();
+                    is_locale_segment(&lower).then_some(lower)
+                })
+        })?;
+        let language = base_language(&locale)?;
+        if allowed.contains(&language) {
+            return None;
+        }
+        Some(format!(
+            "language policy: path locale '{locale}' outside allowed set ({})",
+            allowed.iter().cloned().collect::<Vec<_>>().join(", ")
+        ))
+    }
+
     /// `Some(reason)` when the page must be skipped, `None` when it may be
     /// stored. `header` is the `Content-Language` value, `body` the fetched
     /// document (any text; only the `<html>` tag is inspected).
@@ -276,6 +301,33 @@ mod tests {
         assert_eq!(p.rejection(Some("ja"), Some("<html lang=\"ja\">")), None);
         // Unparseable list disables rather than over-filtering.
         assert!(!LanguagePolicy::new(Some("en"), Some("english")).is_enabled());
+    }
+
+    #[test]
+    fn path_locale_is_filtered_before_fetch() {
+        let policy = LanguagePolicy::new(Some("en"), Some("en, fr"));
+        assert!(
+            policy
+                .path_rejection("https://example.com/de/guide")
+                .is_some()
+        );
+        assert!(
+            policy
+                .path_rejection("https://example.com/zh-cn/guide")
+                .is_some()
+        );
+        assert_eq!(policy.path_rejection("https://example.com/en/guide"), None);
+        assert_eq!(policy.path_rejection("https://example.com/fr/guide"), None);
+        assert_eq!(
+            policy.path_rejection("https://example.com/docs/guide"),
+            None
+        );
+    }
+
+    #[test]
+    fn path_locale_filter_is_disabled_with_policy() {
+        let policy = LanguagePolicy::new(Some("en"), Some("all"));
+        assert_eq!(policy.path_rejection("https://example.com/de/guide"), None);
     }
 
     #[test]

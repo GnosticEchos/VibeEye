@@ -12,6 +12,7 @@ fn result(url: &str, links: Vec<String>, error: Option<String>) -> CrawlResult {
         links_found: links.len(),
         error,
         filter_reason: None,
+        backend: None,
         http_status: Some(200),
         local_storage: None,
         meta: None,

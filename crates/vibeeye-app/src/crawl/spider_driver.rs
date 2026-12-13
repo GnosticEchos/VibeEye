@@ -74,6 +74,16 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         };
         total += 1;
         let url = page.get_url().to_string();
+        if let Some(reason) = opts.language_policy.path_rejection(&url) {
+            filtered += 1;
+            results
+                .push(CrawlResult::filtered(&url, 0, &opts.format, &reason).with_backend("spider"));
+            if results.len() >= 50 {
+                emit_results(&results, &opts).await?;
+                results.clear();
+            }
+            continue;
+        }
         let html = page.get_html();
         let status = page.status_code.as_u16();
 
@@ -109,15 +119,18 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         ) {
             tracing::debug!(%url, ct = ?capture.content_type, "spider: filtered non-content type");
             filtered += 1;
-            results.push(CrawlResult::filtered(
-                &url,
-                0,
-                &opts.format,
-                &format!(
-                    "non-content type ({})",
-                    capture.content_type.as_deref().unwrap_or("unknown")
-                ),
-            ));
+            results.push(
+                CrawlResult::filtered(
+                    &url,
+                    0,
+                    &opts.format,
+                    &format!(
+                        "non-content type ({})",
+                        capture.content_type.as_deref().unwrap_or("unknown")
+                    ),
+                )
+                .with_backend("spider"),
+            );
             if results.len() >= 50 {
                 emit_results(&results, &opts).await?;
                 results.clear();
@@ -154,7 +167,8 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         ) {
             tracing::debug!(%url, %reason, "spider: filtered by language policy");
             filtered += 1;
-            results.push(CrawlResult::filtered(&url, 0, &opts.format, &reason));
+            results
+                .push(CrawlResult::filtered(&url, 0, &opts.format, &reason).with_backend("spider"));
             if results.len() >= 50 {
                 emit_results(&results, &opts).await?;
                 results.clear();
@@ -196,6 +210,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                         links_found: links.len(),
                         error: None,
                         filter_reason: None,
+                        backend: None,
                         http_status: Some(status),
                         local_storage: None,
                         meta: None,
@@ -209,7 +224,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                 }
             }
         }
-        let result = if let Some(r) = layer1 {
+        let mut result = if let Some(r) = layer1 {
             unchanged += 1;
             r
         } else {
@@ -306,7 +321,13 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                     r
                 }
                 Err(reason) => {
-                    errors += 1;
+                    let filter_reason =
+                        crate::crawl::validator::filter_reason(&reason).map(str::to_owned);
+                    if filter_reason.is_some() {
+                        filtered += 1;
+                    } else {
+                        errors += 1;
+                    }
                     CrawlResult {
                         requested_url: url.clone(),
                         url,
@@ -315,8 +336,9 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                         format: format_name(&opts.format),
                         title: capture.title,
                         links_found: 0,
-                        error: Some(reason),
-                        filter_reason: None,
+                        error: filter_reason.is_none().then_some(reason),
+                        filter_reason,
+                        backend: None,
                         http_status: capture.http_status,
                         local_storage: None,
                         meta: None,
@@ -329,6 +351,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                 }
             }
         };
+        result.backend = Some("spider".to_string());
         results.push(result);
 
         if results.len() >= 50 {

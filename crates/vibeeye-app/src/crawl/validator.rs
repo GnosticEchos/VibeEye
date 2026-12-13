@@ -147,6 +147,10 @@ const BOT_CHALLENGE_SIGNATURES: &[&str] = &[
 /// *about* these services from being rejected.
 const BOT_CHALLENGE_MAX_HTML: usize = 8000;
 
+pub fn filter_reason(reason: &str) -> Option<&'static str> {
+    (reason == "robots noindex").then_some("robots-noindex")
+}
+
 fn check_bot_challenge(html: &str) -> Result<(), String> {
     if html.len() > BOT_CHALLENGE_MAX_HTML {
         return Ok(());

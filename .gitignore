@@ -17,6 +17,7 @@
 .gitnexus
 plan.txt
 lcov.info
+cobertura.xml
 .agents/
 .crush/
 .kiro/

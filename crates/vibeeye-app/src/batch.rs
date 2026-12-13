@@ -37,7 +37,8 @@ pub async fn run(opts: BatchOptions) -> Result<()> {
         .map_err(|e| crate::Error::Browser(e.to_string()))?;
 
     for (idx, url) in opts.urls.iter().enumerate() {
-        let result = fetch_one(url, &mut session, &opts).await;
+        let mut result = fetch_one(url, &mut session, &opts).await;
+        result.backend = Some("batch".to_string());
 
         match result.status() {
             "failed" => total_error += 1,

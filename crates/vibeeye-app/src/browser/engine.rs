@@ -40,6 +40,9 @@ pub(crate) enum EngineCommand {
     GetDomLinks {
         respond: oneshot::Sender<Result<Vec<String>>>,
     },
+    Reset {
+        respond: oneshot::Sender<Result<()>>,
+    },
     Shutdown,
 }
 
@@ -145,6 +148,15 @@ impl ServoEngine {
             .map_err(|e| Error::Browser(format!("send get_dom_links: {e}")))?;
         rx.await
             .map_err(|e| Error::Browser(format!("recv get_dom_links: {e}")))?
+    }
+
+    pub async fn reset(&self) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(EngineCommand::Reset { respond: tx })
+            .map_err(|e| Error::Browser(format!("send reset: {e}")))?;
+        rx.await
+            .map_err(|e| Error::Browser(format!("recv reset: {e}")))?
     }
 
     /// Gracefully shut down the engine thread and wait for it to finish.
@@ -338,6 +350,17 @@ fn handle_command(
         EngineCommand::GetDomLinks { respond } => {
             let result = get_dom_links_cmd(servo, active_webview);
             let _ = respond.send(result);
+            true
+        }
+        EngineCommand::Reset { respond } => {
+            drop(active_webview.take());
+            servo.network_manager().clear_cache();
+            servo.site_data_manager().clear_cookies(None);
+            for _ in 0..50 {
+                servo.spin_event_loop();
+                std::thread::yield_now();
+            }
+            let _ = respond.send(Ok(()));
             true
         }
         EngineCommand::Shutdown => {

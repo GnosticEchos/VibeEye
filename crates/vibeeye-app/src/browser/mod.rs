@@ -115,7 +115,9 @@ impl BrowserSession {
         // engine lives for the whole process. Long crawls should rely on
         // incremental re-crawl across process invocations instead.
         {
-            let mut m = metrics.lock().unwrap();
+            let mut m = metrics
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             m.update_memory();
             let restart_reason = m.should_restart(&thresholds);
             if restart_reason.should_restart() {
@@ -178,21 +180,34 @@ impl BrowserSession {
         if is_test_mode() || self.engine.is_none() {
             return Ok(());
         }
-        if let Some(m) = GLOBAL_METRICS.get() {
-            let mut g = m.lock().unwrap();
+        let should_reset = if let Some(m) = GLOBAL_METRICS.get() {
+            let mut g = m.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             g.update_memory();
             let reason = g.should_restart(&self.thresholds);
             if reason.should_restart() {
                 if !g.pressure_warned {
                     tracing::warn!(
                         reason = reason.description(),
-                        "engine under pressure (in-process restart unsupported; continuing)"
+                        "engine under pressure; performing a soft reset"
                     );
                     g.pressure_warned = true;
+                    true
+                } else {
+                    false
                 }
             } else {
                 g.pressure_warned = false;
+                false
             }
+        } else {
+            false
+        };
+        if should_reset && let Some(engine) = &self.engine {
+            engine
+                .reset()
+                .await
+                .map_err(|error| crate::Error::Browser(error.to_string()))?;
+            tracing::info!("Servo soft reset completed");
         }
         Ok(())
     }
@@ -218,7 +233,9 @@ impl BrowserSession {
 
             // Record metrics
             if let Some(metrics) = GLOBAL_METRICS.get() {
-                let mut m = metrics.lock().unwrap();
+                let mut m = metrics
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 m.update_memory();
 
                 match &result {
@@ -284,7 +301,10 @@ impl BrowserSession {
         if self.engine.is_some()
             && let Some(metrics) = GLOBAL_METRICS.get()
         {
-            metrics.lock().unwrap().record_js_eval();
+            metrics
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .record_js_eval();
         }
         result
     }
@@ -336,13 +356,19 @@ impl BrowserSession {
 
     /// Get current engine metrics
     pub fn metrics() -> Option<EngineMetrics> {
-        GLOBAL_METRICS.get().map(|m| m.lock().unwrap().clone())
+        GLOBAL_METRICS.get().map(|m| {
+            m.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        })
     }
 
     /// Log current health status
     pub fn log_health_status() {
         if let Some(metrics) = GLOBAL_METRICS.get() {
-            let m = metrics.lock().unwrap();
+            let m = metrics
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let thresholds = HealthThresholds::default();
             let health_score = m.health_score(&thresholds);
 

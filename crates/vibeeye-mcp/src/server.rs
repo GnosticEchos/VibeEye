@@ -148,11 +148,7 @@ impl VibeEyeMcp {
         Parameters(args): Parameters<DbImportParams>,
     ) -> Result<CallToolResult, McpError> {
         let path = std::path::Path::new(&args.source_path);
-        let source = if path.extension().and_then(|e| e.to_str()) == Some("surql") {
-            vibeeye_app::db::import::ImportSource::SurqlFile(path)
-        } else {
-            vibeeye_app::db::import::ImportSource::OutputDirectory(path)
-        };
+        let source = vibeeye_app::db::import::ImportSource::detect(path);
         vibeeye_app::db::import::import(&self.db, &args.group, source)
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;

@@ -19,6 +19,7 @@ pub mod discovery;
 pub mod embed;
 pub mod error;
 pub mod extraction;
+pub mod language_codes;
 pub mod output;
 #[cfg(feature = "embeddings")]
 pub mod progress;
@@ -28,7 +29,6 @@ pub mod tools;
 pub use discovery::{Tool, ToolAdapter, TypedTool};
 pub use error::{Error, Result};
 pub use tool_registry::ToolRegistry;
-#[cfg(feature = "servo")]
 #[cfg(feature = "servo")]
 pub use tools::{ExtractInput, ExtractOutput, ExtractTool};
 #[cfg(feature = "servo")]

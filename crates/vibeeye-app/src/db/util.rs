@@ -26,17 +26,43 @@ fn extract_domain(url: &str) -> String {
 /// - Truncates to 64 chars
 /// - Falls back to `"default"` if empty
 pub fn sanitize_identifier(name: &str) -> String {
-    let mut s = name
+    let mut sanitized: String = name
         .to_lowercase()
-        .replace(|c: char| !c.is_alphanumeric() && c != '_', "_")
-        .replace("__", "_")
-        .trim_matches('_')
-        .to_string();
-    s.truncate(64);
-    if s.is_empty() {
-        s = "default".to_string();
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while sanitized.contains("__") {
+        sanitized = sanitized.replace("__", "_");
     }
-    s
+    let mut sanitized: String = sanitized.trim_matches('_').chars().take(64).collect();
+    if sanitized.is_empty() {
+        sanitized = "default".to_string();
+    }
+    sanitized
+}
+
+pub fn validate_group(group: &str) -> Result<(), String> {
+    if group.is_empty() {
+        return Err("group must not be empty".to_string());
+    }
+    if group.chars().count() > 64 {
+        return Err("group must be at most 64 characters".to_string());
+    }
+    if !group
+        .chars()
+        .all(|character| character.is_alphanumeric() || matches!(character, '_' | '.' | '-'))
+    {
+        return Err(
+            "group may contain only letters, digits, underscores, dots, and hyphens".to_string(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -66,5 +92,16 @@ mod tests {
         assert_eq!(sanitize_identifier("a--b__c"), "a_b_c");
         assert_eq!(sanitize_identifier("___test___"), "test");
         assert_eq!(sanitize_identifier(""), "default");
+        assert_eq!(sanitize_identifier("a___b"), "a_b");
+        assert_eq!(sanitize_identifier("münchen.de"), "münchen_de");
+        assert_eq!(
+            sanitize_identifier(&format!("{}é", "a".repeat(63)))
+                .chars()
+                .count(),
+            64
+        );
+        assert!(validate_group("legacy-group.v2").is_ok());
+        assert!(validate_group("münchen_de").is_ok());
+        assert!(validate_group("bad'group").is_err());
     }
 }

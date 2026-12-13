@@ -27,6 +27,8 @@ pub struct CrawlResult {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
     pub http_status: Option<u16>,
     pub local_storage: Option<HashMap<String, String>>,
     pub meta: Option<serde_json::Value>,
@@ -63,6 +65,7 @@ impl CrawlResult {
             links_found: 0,
             error: Some(error.to_string()),
             filter_reason: None,
+            backend: None,
             http_status: None,
             local_storage: None,
             meta: None,
@@ -85,6 +88,7 @@ impl CrawlResult {
             links_found: 0,
             error: None,
             filter_reason: Some(reason.to_string()),
+            backend: None,
             http_status: None,
             local_storage: None,
             meta: None,
@@ -94,6 +98,11 @@ impl CrawlResult {
             last_modified: None,
             unchanged: false,
         }
+    }
+
+    pub fn with_backend(mut self, backend: &str) -> Self {
+        self.backend = Some(backend.to_string());
+        self
     }
 
     pub fn status(&self) -> &'static str {
@@ -130,6 +139,7 @@ impl CrawlResult {
             links_found,
             error: Some(error.to_string()),
             filter_reason: None,
+            backend: None,
             http_status: capture.http_status,
             local_storage: capture.local_storage.clone(),
             meta,
@@ -361,6 +371,7 @@ mod tests {
             links_found: 0,
             error: None,
             filter_reason: None,
+            backend: None,
             http_status: Some(200),
             local_storage: None,
             meta: None,

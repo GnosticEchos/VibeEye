@@ -7,6 +7,9 @@ planned improvements, see [GitHub Issues](https://github.com/GnosticEchos/VibeEy
 
 - **Authentication:** No built-in support for login forms or session-based auth.
   Only publicly accessible content is supported.
+- **Batched imports:** SurQL imports execute in bounded transactional batches. If a
+  later batch fails, earlier batches remain committed; imports are resumable/idempotent
+  but not one all-or-nothing transaction.
 - **Large text probes:** Text-family responses use a 60-second probe timeout and
   never fall back to Servo when the probe body is unavailable; this avoids storing
   Servo's `Unknown content type` error page in place of a large verbatim document.

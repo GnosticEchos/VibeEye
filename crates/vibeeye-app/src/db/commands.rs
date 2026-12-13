@@ -176,12 +176,13 @@ impl DbClient {
             statements.push(format!(
                 "UPSERT $id{i} SET `group` = $group{i}, url = $url{i}, \
                  depth = $depth{i}, http_status = $status{i}, error = $error{i}, \
-                 filter_reason = $filter_reason{i}, backend = $backend{i}, \
-                 index_status = $index_status{i}, page = $page{i}, job = $job{i}, \
-                 last_seen = time::now(); \
+                 filter_reason = $filter_reason{i}, failure_category = $failure_category{i}, \
+                 backend = $backend{i}, index_status = $index_status{i}, page = $page{i}, \
+                 job = $job{i}, last_seen = time::now(); \
                  CREATE crawl_url_attempt:ulid() SET `group` = $group{i}, url = $url{i}, \
                  requested_url = $requested_url{i}, depth = $depth{i}, http_status = $status{i}, \
-                 error = $error{i}, filter_reason = $filter_reason{i}, backend = $backend{i}, \
+                 error = $error{i}, filter_reason = $filter_reason{i}, \
+                 failure_category = $failure_category{i}, backend = $backend{i}, \
                  index_status = $index_status{i}, page = $page{i}, job = $job{i}, \
                  attempted_at = time::now()"
             ));
@@ -202,7 +203,16 @@ impl DbClient {
                 .bind((format!("status{i}"), r.http_status.map(|s| s as i64)))
                 .bind((format!("error{i}"), r.error.clone()))
                 .bind((format!("filter_reason{i}"), r.filter_reason.clone()))
-                .bind((format!("backend{i}"), Some("servo".to_string())))
+                .bind((
+                    format!("failure_category{i}"),
+                    r.error
+                        .as_deref()
+                        .map(|error| super::failures::category(error).as_str().to_string()),
+                ))
+                .bind((
+                    format!("backend{i}"),
+                    r.backend.clone().or_else(|| Some("unknown".to_string())),
+                ))
                 .bind((format!("index_status{i}"), status))
                 .bind((format!("page{i}"), page_ids.get(&r.url).cloned()))
                 .bind((format!("job{i}"), job.cloned()));

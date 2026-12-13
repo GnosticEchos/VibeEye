@@ -16,13 +16,7 @@ pub(super) async fn import_command(source: PathBuf, group: String) -> Result<()>
 
     let client = DbClient::connect_default().await?;
 
-    let source = if source.extension().and_then(|e| e.to_str()) == Some("surql") {
-        vibeeye_app::db::import::ImportSource::SurqlFile(&source)
-    } else if source.join("manifest.json").exists() {
-        vibeeye_app::db::import::ImportSource::OutputDirectory(&source)
-    } else {
-        vibeeye_app::db::import::ImportSource::TextDirectory(&source)
-    };
+    let source = vibeeye_app::db::import::ImportSource::detect(&source);
 
     vibeeye_app::db::import::import(&client, &group, source).await?;
     println!("Imported into group: {}", group);

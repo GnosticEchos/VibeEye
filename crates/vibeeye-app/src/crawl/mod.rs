@@ -118,7 +118,8 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         }
         let robots = &robots_cache[&url_origin];
         if !should_crawl_page(depth, &url, robots, &opts) {
-            let result = CrawlResult::filtered(&url, depth, &opts.format, "robots");
+            let result =
+                CrawlResult::filtered(&url, depth, &opts.format, "robots").with_backend("servo");
             total_crawled += 1;
             total_filtered += 1;
             results.push(result);
@@ -132,7 +133,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
 
         apply_rate_limit(&url, &opts, &mut host_last_request).await;
 
-        let result = crawl_one_page(
+        let mut result = crawl_one_page(
             &url,
             depth,
             &base_url,
@@ -142,6 +143,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             &mut session,
         )
         .await;
+        result.backend = Some("servo".to_string());
         total_crawled += 1;
         match result.status() {
             "failed" => total_errors += 1,
@@ -246,6 +248,11 @@ async fn crawl_one_page(
     queue: &mut VecDeque<(String, u32)>,
     session: &mut BrowserSession,
 ) -> CrawlResult {
+    if let Some(reason) = opts.language_policy.path_rejection(url) {
+        tracing::debug!(%url, %reason, "filtered by locale-path policy");
+        return CrawlResult::filtered(url, depth, &opts.format, &reason).with_backend("servo");
+    }
+
     // Single HTTP probe per page: reused for the freshness check and the
     // capture (BUG-2 — previously probed twice with separate clients).
     let metadata = if std::env::var_os("VIBEYE_TEST_STUB").is_some() {
@@ -264,7 +271,7 @@ async fn crawl_one_page(
         )
     {
         tracing::debug!(%url, %reason, "skipped by language policy");
-        return CrawlResult::filtered(url, depth, &opts.format, &reason);
+        return CrawlResult::filtered(url, depth, &opts.format, &reason).with_backend("servo");
     }
 
     // Incremental crawl, layer 1 (6.7): if a freshness-tracking sink knows
@@ -307,6 +314,7 @@ async fn crawl_one_page(
                         links_found,
                         error: None,
                         filter_reason: None,
+                        backend: None,
                         http_status: Some(meta.status),
                         local_storage: None,
                         meta: None,
@@ -329,6 +337,7 @@ async fn crawl_one_page(
     // Run page validation before any further processing
     let validator = validator::PageValidator::default();
     if let Err(reason) = validator.validate(&capture) {
+        let filter_reason = validator::filter_reason(&reason).map(str::to_owned);
         return CrawlResult {
             url: url.to_string(),
             requested_url: url.to_string(),
@@ -337,8 +346,9 @@ async fn crawl_one_page(
             format: format_name(&opts.format),
             title: capture.title,
             links_found: 0,
-            error: Some(reason),
-            filter_reason: None,
+            error: filter_reason.is_none().then_some(reason),
+            filter_reason,
+            backend: None,
             http_status: capture.http_status,
             local_storage: capture.local_storage,
             meta: None,

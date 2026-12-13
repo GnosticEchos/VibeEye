@@ -11,6 +11,7 @@ pub struct RetryUrl {
     pub depth: i64,
     pub http_status: Option<i64>,
     pub error: String,
+    pub failure_category: Option<String>,
     pub backend: Option<String>,
     pub last_seen: Option<String>,
 }
@@ -27,7 +28,7 @@ pub async fn retry_urls(
     let wanted_category = wanted_category.to_ascii_lowercase();
     let mut response = client
         .query(
-            "SELECT url, depth, http_status, error, backend, last_seen \
+            "SELECT url, depth, http_status, error, failure_category, backend, last_seen \
              FROM crawl_url WHERE `group` = $group AND index_status = 'failed' \
              AND error != NONE ORDER BY last_seen DESC",
         )
@@ -43,11 +44,17 @@ pub async fn retry_urls(
                 depth: number_field(&row, "depth"),
                 http_status: optional_number_field(&row, "http_status"),
                 error,
+                failure_category: optional_string_field(&row, "failure_category"),
                 backend: optional_string_field(&row, "backend"),
                 last_seen: optional_string_field(&row, "last_seen"),
             })
         })
-        .filter(|row| category(&row.error) == wanted_category)
+        .filter(|row| {
+            row.failure_category
+                .as_deref()
+                .unwrap_or_else(|| category(&row.error).as_str())
+                == wanted_category
+        })
         .take(limit)
         .collect())
 }

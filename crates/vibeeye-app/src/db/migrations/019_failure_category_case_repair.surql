@@ -1,0 +1,25 @@
+UPDATE crawl_url SET failure_category = 'language-policy'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'language policy');
+UPDATE crawl_url SET failure_category = 'bot-challenge'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'bot challenge');
+UPDATE crawl_url SET failure_category = 'http-404'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'http 404');
+UPDATE crawl_url SET failure_category = 'http-5xx'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'http 5');
+UPDATE crawl_url SET failure_category = 'navigation'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'navigation');
+UPDATE crawl_url SET failure_category = 'extraction'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'extract');
+
+UPDATE crawl_url_attempt SET failure_category = 'language-policy'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'language policy');
+UPDATE crawl_url_attempt SET failure_category = 'bot-challenge'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'bot challenge');
+UPDATE crawl_url_attempt SET failure_category = 'http-404'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'http 404');
+UPDATE crawl_url_attempt SET failure_category = 'http-5xx'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'http 5');
+UPDATE crawl_url_attempt SET failure_category = 'navigation'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'navigation');
+UPDATE crawl_url_attempt SET failure_category = 'extraction'
+WHERE error != NONE AND string::contains(string::lowercase(error), 'extract');

@@ -32,6 +32,7 @@ pub(super) async fn build_queue(
         let base = Url::parse(&opts.url).ok();
         let mut cross_site = 0usize;
         let mut excluded = 0usize;
+        let mut language_filtered = 0usize;
         for url in sitemap::fetch_sitemap(seed_url).await {
             // A sitemap is the site's own declaration of where its content
             // lives, so subdomains of the seed host are trusted branches
@@ -45,6 +46,10 @@ pub(super) async fn build_queue(
             // entry costs nothing beyond parsing it.
             if opts.url_rules.exclusion(&url).is_some() {
                 excluded += 1;
+                continue;
+            }
+            if opts.language_policy.path_rejection(&url).is_some() {
+                language_filtered += 1;
                 continue;
             }
             let normalized = normalize_url(&url);
@@ -63,6 +68,12 @@ pub(super) async fn build_queue(
         }
         if excluded > 0 {
             tracing::info!(excluded, "sitemap entries skipped by exclusion rules");
+        }
+        if language_filtered > 0 {
+            tracing::info!(
+                language_filtered,
+                "sitemap entries skipped by locale-path policy"
+            );
         }
     }
 
@@ -176,6 +187,7 @@ pub(super) struct LinkDiscoveryMetrics {
     total_links: usize,
     same_origin_filtered: usize,
     rules_filtered: usize,
+    language_filtered: usize,
     already_visited: usize,
     max_discovered_limited: usize,
     enqueued: usize,
@@ -191,6 +203,7 @@ impl LinkDiscoveryMetrics {
             total = self.total_links,
             same_origin_filtered = self.same_origin_filtered,
             rules_filtered = self.rules_filtered,
+            language_filtered = self.language_filtered,
             already_visited = self.already_visited,
             max_limited = self.max_discovered_limited,
             enqueued = self.enqueued,
@@ -228,6 +241,10 @@ pub(super) fn enqueue_discovered_links(
         // excluded URL is never fetched, rendered, or counted as discovered.
         if opts.url_rules.exclusion(&normalized).is_some() {
             metrics.rules_filtered += 1;
+            continue;
+        }
+        if opts.language_policy.path_rejection(&normalized).is_some() {
+            metrics.language_filtered += 1;
             continue;
         }
         let can_enqueue = !visited.contains(&normalized)

@@ -1,19 +1,44 @@
-pub(crate) fn category(error: &str) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureCategory {
+    LanguagePolicy,
+    BotChallenge,
+    Http404,
+    Http5xx,
+    Navigation,
+    Extraction,
+    Other,
+}
+
+impl FailureCategory {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::LanguagePolicy => "language-policy",
+            Self::BotChallenge => "bot-challenge",
+            Self::Http404 => "http-404",
+            Self::Http5xx => "http-5xx",
+            Self::Navigation => "navigation",
+            Self::Extraction => "extraction",
+            Self::Other => "other",
+        }
+    }
+}
+
+pub(crate) fn category(error: &str) -> FailureCategory {
     let lower = error.to_lowercase();
     if lower.contains("language policy") {
-        "language-policy".to_string()
+        FailureCategory::LanguagePolicy
     } else if lower.contains("bot challenge") {
-        "bot-challenge".to_string()
+        FailureCategory::BotChallenge
     } else if lower.contains("http 404") {
-        "http-404".to_string()
+        FailureCategory::Http404
     } else if lower.contains("http 5") {
-        "http-5xx".to_string()
+        FailureCategory::Http5xx
     } else if lower.contains("navigation") {
-        "navigation".to_string()
+        FailureCategory::Navigation
     } else if lower.contains("extract") {
-        "extraction".to_string()
+        FailureCategory::Extraction
     } else {
-        "other".to_string()
+        FailureCategory::Other
     }
 }
 
@@ -27,6 +52,8 @@ pub(crate) fn legacy_filter_reason(error: &str) -> Option<&'static str> {
         Some("unsupported-document")
     } else if lower.contains("excluded by rule") {
         Some("url-rule")
+    } else if lower.contains("robots noindex") {
+        Some("robots-noindex")
     } else if lower.contains("robots") {
         Some("robots")
     } else {
@@ -41,6 +68,7 @@ pub(crate) fn filter_note(category: &str) -> &'static str {
         "unsupported-document" => "filtered because document extraction is unavailable",
         "url-rule" => "filtered by a URL exclusion rule before persistence",
         "robots" => "filtered by robots policy",
+        "robots-noindex" => "filtered by page-level robots noindex policy",
         _ => "filtered by crawl policy",
     }
 }

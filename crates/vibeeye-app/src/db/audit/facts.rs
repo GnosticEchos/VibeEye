@@ -88,18 +88,23 @@ pub(crate) fn collect_facts(input: &AuditInput) -> BTreeMap<String, UrlFacts> {
         entry.attempt_count += 1;
         match attempt.status.as_str() {
             "filtered" => {
-                entry.filter_categories.insert(
-                    attempt
-                        .filter_reason
-                        .clone()
-                        .unwrap_or_else(|| category(attempt.error.as_deref().unwrap_or_default())),
-                );
+                entry
+                    .filter_categories
+                    .insert(attempt.filter_reason.clone().unwrap_or_else(|| {
+                        category(attempt.error.as_deref().unwrap_or_default())
+                            .as_str()
+                            .to_string()
+                    }));
             }
             "failed" => {
                 entry.failure_count += 1;
                 entry
                     .error_categories
-                    .insert(category(attempt.error.as_deref().unwrap_or_default()));
+                    .insert(attempt.failure_category.clone().unwrap_or_else(|| {
+                        category(attempt.error.as_deref().unwrap_or_default())
+                            .as_str()
+                            .to_string()
+                    }));
             }
             _ => {}
         }

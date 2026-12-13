@@ -51,7 +51,7 @@ LLM agents are only as good as the information they can access. VibeEye bridges 
 - **Batch processing** — Fetch a list of URLs in parallel without BFS link discovery.
 - **Configurable output** — Stdout (JSON Lines), directory (files + manifest), or SurrealDB — or all three simultaneously.
 - **Help-tree introspection** — `--help-tree` generates a machine-readable JSON capability map for autonomous agents.
-- **Language-aware crawling** — `allowed_languages` drops localized duplicates (`/ja/`, `/es/`, `/zh-cn/`) at the HTTP probe, before any render. Base-language matching (`en-US` → `en`) with country-code aliases (`cn`→`zh`, `dk`→`da`).
+- **Language-aware crawling** — `allowed_languages` drops localized duplicates (`/ja/`, `/es/`, `/zh-cn/`) before the HTTP probe when a known locale path is present, and still verifies header/body signals after the probe. Base-language matching (`en-US` → `en`) with country-code aliases (`cn`→`zh`, `dk`→`da`).
 - **Document & archive extraction** — PDF, Office, spreadsheets, and zip/tar/7z text via the [xberg](https://crates.io/crates/xberg) Rust core (`xberg-extract` feature). No OCR/ONNX/LLM runtime; text-based documents only.
 - **MIME-aware capture** — text-family bodies (Markdown, JSON, XML, plain text) bypass the browser entirely; CSS/JS/media/fonts are never persisted; ambiguous headers are sniffed with [Magika](https://github.com/google/magika).
 - **In-process embeddings** — optional fastembed CPU backend (`fastembed-embed`) alongside OpenAI-compatible endpoints — no embedding server required.
@@ -208,7 +208,7 @@ The crawl engine:
 1. **Resolves** the seed URL and builds the initial queue — optionally pre-seeded from `sitemap.xml`. Sitemap entries may live on subdomains of the seed host (a sitemap is the site's own declaration of where its content lives); unrelated hosts are still rejected under `same_origin`.
 2. **Loads** robots.txt if `--respect-robots`
 3. **BFS loop**: pops URLs, checks depth/robots/max_pages, rate-limits per host
-4. **Per page**: HTTP probe → **language policy gate** (rejects non-allowed languages before any render) → content-type routing (verbatim text bypasses the browser; documents go to xberg; CSS/JS/media/fonts are skipped) → navigates → checks HTTP status → settles if `<script>` detected → captures HTML + localStorage → validates (rejects 4xx/5xx, soft-404s, `noindex`, bot-challenge interstitials) → auto-detects SPA → extracts structured metadata (JSON-LD, Open Graph) → distills content
+4. **Per page**: locale-path policy gate (before the probe) → HTTP probe → **language policy gate** (rejects non-allowed header/body languages before any render) → content-type routing (verbatim text bypasses the browser; documents go to xberg; CSS/JS/media/fonts are skipped) → navigates → checks HTTP status → settles if `<script>` detected → captures HTML + localStorage → validates (rejects 4xx/5xx, soft-404s, `noindex`, bot-challenge interstitials) → auto-detects SPA → extracts structured metadata (JSON-LD, Open Graph) → distills content
 5. **Emits** results to all configured output sinks in batches of 50
 
 ### `batch` — targeted URL fetching
@@ -393,7 +393,7 @@ sitemap = true
 
 ### Language policy
 
-Localized sites publish every page under N locale prefixes, so an unfiltered crawl grows the corpus ~N× and ranking competes with near-duplicate translations.
+Localized sites publish every page under N locale prefixes, so an unfiltered crawl grows the corpus ~N× and ranking competes with near-duplicate translations. Known locale path segments are rejected before the HTTP probe; pages without a recognized locale segment still use the response header, `<html lang>`, and `default_language` signals.
 
 ```toml
 default_language  = "en"                  # assumed when a page declares none

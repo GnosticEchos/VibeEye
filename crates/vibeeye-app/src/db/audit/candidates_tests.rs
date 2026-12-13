@@ -73,6 +73,7 @@ fn input() -> AuditInput {
             url: "https://example.com/ko/guide/".to_string(),
             error: None,
             filter_reason: None,
+            failure_category: None,
             status: "indexed".to_string(),
         }],
         edges: vec![AuditEdge {
@@ -94,12 +95,14 @@ fn failed_input() -> AuditInput {
                 url: "https://example.com/de/guide/".to_string(),
                 error: Some("language policy rejected page".to_string()),
                 filter_reason: Some("language-policy".to_string()),
+                failure_category: None,
                 status: "filtered".to_string(),
             },
             AuditAttempt {
                 url: "https://example.com/v1/guide/".to_string(),
                 error: Some("bot challenge detected".to_string()),
                 filter_reason: None,
+                failure_category: Some("bot-challenge".to_string()),
                 status: "failed".to_string(),
             },
         ],

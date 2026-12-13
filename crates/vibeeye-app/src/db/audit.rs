@@ -138,6 +138,7 @@ pub(crate) struct AuditAttempt {
     pub url: String,
     pub error: Option<String>,
     pub filter_reason: Option<String>,
+    pub failure_category: Option<String>,
     pub status: String,
 }
 
@@ -256,7 +257,7 @@ async fn load_chunks(client: &DbClient, group: &str) -> Result<Vec<AuditChunk>> 
 async fn load_attempts(client: &DbClient, group: &str) -> Result<Vec<AuditAttempt>> {
     let rows = query_rows(
         client,
-        "SELECT url, error, filter_reason, index_status FROM crawl_url \
+        "SELECT url, error, filter_reason, failure_category, index_status FROM crawl_url \
          WHERE `group` = $group ORDER BY id",
         group,
     )
@@ -271,6 +272,7 @@ async fn load_attempts(client: &DbClient, group: &str) -> Result<Vec<AuditAttemp
                     .and_then(legacy_filter_reason)
                     .map(str::to_owned)
             });
+            let failure_category = optional_string_field(&row, "failure_category");
             let status = string_field(&row, "index_status").unwrap_or_else(|| {
                 if error.is_some() {
                     "failed".to_string()
@@ -284,6 +286,7 @@ async fn load_attempts(client: &DbClient, group: &str) -> Result<Vec<AuditAttemp
                 url: string_field(&row, "url")?,
                 error,
                 filter_reason,
+                failure_category,
                 status,
             })
         })

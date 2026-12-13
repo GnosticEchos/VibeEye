@@ -9,7 +9,7 @@ use crate::db::util::derive_group;
 use crate::output::CrawlResult;
 
 /// Persists crawl results into SurrealDB.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SurrealOutput {
     pub client: DbClient,
     pub group: String,
@@ -17,6 +17,18 @@ pub struct SurrealOutput {
     job_id: std::sync::Arc<tokio::sync::Mutex<Option<RecordId>>>,
     #[cfg(feature = "embeddings")]
     pub embed_config: Option<crate::config::embeddings::EmbeddingConfig>,
+    #[cfg(feature = "embeddings")]
+    embed_provider:
+        std::sync::Arc<tokio::sync::OnceCell<std::sync::Arc<crate::embed::EmbeddingProvider>>>,
+}
+
+impl std::fmt::Debug for SurrealOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SurrealOutput")
+            .field("group", &self.group)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SurrealOutput {
@@ -29,6 +41,8 @@ impl SurrealOutput {
             job_id: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
             #[cfg(feature = "embeddings")]
             embed_config: None,
+            #[cfg(feature = "embeddings")]
+            embed_provider: std::sync::Arc::new(tokio::sync::OnceCell::new()),
         }
     }
 
