@@ -48,6 +48,7 @@ pub(crate) struct UrlMetadata {
 /// Bodies larger than this are not retained by the probe. Sized to cover
 /// pathological pages (web-scraping.dev/huge-page is ~50 MB).
 const MAX_PROBE_BODY: u64 = 64 * 1024 * 1024;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Process-wide HTTP client: connection pooling and TLS session reuse across
 /// probes, robots.txt, and sitemap fetches (per-request timeouts apply).
@@ -72,7 +73,7 @@ pub(crate) fn http_client() -> &'static reqwest::Client {
 pub(crate) async fn resolve_url_metadata(url: &str) -> Option<UrlMetadata> {
     let response = http_client()
         .get(url)
-        .timeout(Duration::from_secs(5))
+        .timeout(PROBE_TIMEOUT)
         .send()
         .await
         .ok()?;
@@ -333,6 +334,15 @@ pub(crate) async fn capture_page_with_metadata(
             content_hash: Some(hash),
             content_type,
         });
+    }
+
+    if metadata.as_ref().is_some_and(|meta| {
+        classify(meta.content_type.as_deref(), "") == BodyKind::Verbatim
+            && meta.static_html.is_none()
+    }) {
+        return Err(Error::Navigation(
+            "probe body unavailable for verbatim content".to_string(),
+        ));
     }
 
     let load_timeout = opts.load_timeout.unwrap_or(Duration::from_secs(15));

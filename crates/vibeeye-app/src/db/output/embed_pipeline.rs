@@ -301,13 +301,21 @@ impl SurrealOutput {
                     tracing::debug!(chunk_count = count, "chunks replaced successfully");
                 }
                 Err(e) => {
+                    let message = e.to_string();
+                    if let Err(mark_error) = self
+                        .client
+                        .mark_page_chunk_failure(&page_id, &message)
+                        .await
+                    {
+                        tracing::warn!(%page_label, error = %mark_error, "failed to mark chunk failure");
+                    }
                     tracing::warn!(
                         chunk_count = count,
                         %page_label,
-                        error = %e,
+                        error = %message,
                         "chunk replacement failed"
                     );
-                    failed.push(format!("{page_label}: {e}"));
+                    failed.push(format!("{page_label}: {message}"));
                 }
             }
         }

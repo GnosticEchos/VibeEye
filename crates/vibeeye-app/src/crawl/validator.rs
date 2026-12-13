@@ -50,6 +50,7 @@ impl PageValidator {
             self.check_soft_404(title)?;
         }
         self.check_content_length(capture.html.len())?;
+        self.check_error_content(&capture.html)?;
         self.check_robots_noindex(&capture.html)?;
         if self.check_bot_challenge {
             check_bot_challenge(&capture.html)?;
@@ -83,6 +84,20 @@ impl PageValidator {
                 "content too short ({len} chars, min {})",
                 self.min_content_length
             ));
+        }
+        Ok(())
+    }
+
+    fn check_error_content(&self, html: &str) -> Result<(), String> {
+        let lower = html.to_lowercase();
+        for marker in [
+            "unknown content type",
+            "error loading page",
+            "could not load the requested page",
+        ] {
+            if lower.contains(marker) {
+                return Err(format!("error page content contains \"{marker}\""));
+            }
         }
         Ok(())
     }
@@ -209,6 +224,20 @@ mod tests {
         assert_eq!(
             v.validate(&cap),
             Err("content too short (2 chars, min 50)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_rejects_engine_error_content() {
+        let v = PageValidator::default();
+        let cap = make_capture(
+            "",
+            "Unknown content type (text/markdown;charset=utf-8).",
+            Some(200),
+        );
+        assert!(
+            v.validate(&cap)
+                .is_err_and(|reason| reason.contains("unknown content type"))
         );
     }
 

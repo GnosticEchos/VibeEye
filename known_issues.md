@@ -7,6 +7,13 @@ planned improvements, see [GitHub Issues](https://github.com/GnosticEchos/VibeEy
 
 - **Authentication:** No built-in support for login forms or session-based auth.
   Only publicly accessible content is supported.
+- **Large text probes:** Text-family responses use a 60-second probe timeout and
+  never fall back to Servo when the probe body is unavailable; this avoids storing
+  Servo's `Unknown content type` error page in place of a large verbatim document.
+- **Large chunk replacements:** Pages whose chunk payload exceeds the SurrealDB
+  request limit are written to `chunk_stage` in bounded batches, then swapped in a
+  small server-side transaction. Existing chunks remain available if staging or the
+  swap fails.
 - **Cargo audit:** `cargo audit` still reports five transitive advisories in
   `cookie`, `crypto-bigint`, `curve25519-dalek`, `libsqlite3-sys`, and `rsa`.
   Their patched versions are blocked by the current Servo 0.9.0 and SurrealDB

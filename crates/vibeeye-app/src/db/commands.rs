@@ -263,6 +263,48 @@ impl DbClient {
     }
 }
 
+#[cfg(feature = "embeddings")]
+use chrono::{DateTime, Utc};
+#[cfg(feature = "embeddings")]
+use serde::{Deserialize, Serialize};
+#[cfg(feature = "embeddings")]
+use surrealdb::types::{RecordId, SurrealValue};
+
+#[cfg(feature = "embeddings")]
+#[derive(Debug, Clone, Serialize, Deserialize, SurrealValue)]
+#[surreal(crate = "surrealdb::types")]
+struct ChunkStageRecord {
+    group: String,
+    page: RecordId,
+    generation: String,
+    chunk_index: i32,
+    chunk_text: String,
+    heading_path: Vec<String>,
+    embedding: Vec<f32>,
+    model: String,
+    dimensions: i32,
+    created_at: DateTime<Utc>,
+}
+
+#[cfg(feature = "embeddings")]
+const CHUNK_STAGE_INSERT_SQL: &str = "FOR $i IN array::range(0, array::len($records)) { CREATE chunk_stage:ulid() CONTENT $records[$i]; }";
+
+#[cfg(feature = "embeddings")]
+const CHUNK_STAGE_COMMIT_SQL: &str = "BEGIN;
+    DELETE chunk:[$page_id, $new_len]..=[$page_id, $max];
+    FOR $row IN (SELECT `group`, page, chunk_index, chunk_text, heading_path,
+        embedding, model, dimensions, created_at FROM chunk_stage
+        WHERE page = $page_id AND generation = $generation ORDER BY chunk_index) {
+        UPSERT chunk:[$page_id, $row.chunk_index] MERGE $row;
+    };
+    DELETE chunk_stage WHERE page = $page_id AND generation = $generation;
+    COMMIT;";
+
+#[cfg(feature = "embeddings")]
+const CHUNK_STAGE_BATCH_SIZE: usize = 100;
+#[cfg(feature = "embeddings")]
+const MAX_ATOMIC_CHUNK_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
+
 /// Bulk chunk upsert: zip a native `$ids` array with a native `$records`
 /// array server-side (one statement + two bound arrays, not N statements).
 /// MERGE applies the chunk fields; the record ID comes from `$ids[$i]`.
@@ -277,6 +319,23 @@ fn chunk_ids(chunks: &[crate::db::models::ChunkRecord]) -> Vec<surrealdb::types:
         .iter()
         .map(|c| super::ids::chunk_id(&c.page, c.chunk_index as i64))
         .collect()
+}
+
+#[cfg(feature = "embeddings")]
+fn chunk_payload_bytes(chunks: &[crate::db::models::ChunkRecord]) -> usize {
+    chunks
+        .iter()
+        .map(|chunk| {
+            chunk.chunk_text.len()
+                + chunk.embedding.len() * std::mem::size_of::<f32>()
+                + chunk
+                    .heading_path
+                    .iter()
+                    .map(|heading| heading.len())
+                    .sum::<usize>()
+                + 256
+        })
+        .sum()
 }
 
 #[cfg(feature = "embeddings")]
@@ -336,6 +395,28 @@ impl DbClient {
         if chunks.is_empty() {
             return self.delete_chunks_for_page(page_id).await;
         }
+        if chunk_payload_bytes(chunks) <= MAX_ATOMIC_CHUNK_PAYLOAD_BYTES {
+            return self.replace_chunks_atomically(page_id, chunks).await;
+        }
+        let generation = format!("{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
+        if let Err(error) = self.stage_chunks(&generation, chunks).await {
+            let _ = self.delete_chunk_stage(page_id, &generation).await;
+            return Err(error);
+        }
+        let result = self
+            .commit_staged_chunks(page_id, &generation, chunks.len())
+            .await;
+        if result.is_err() {
+            let _ = self.delete_chunk_stage(page_id, &generation).await;
+        }
+        result
+    }
+
+    async fn replace_chunks_atomically(
+        &self,
+        page_id: &surrealdb::types::RecordId,
+        chunks: &[crate::db::models::ChunkRecord],
+    ) -> Result<()> {
         let sql = format!(
             "BEGIN;
              DELETE chunk:[$page_id, $new_len]..=[$page_id, $max];
@@ -354,6 +435,107 @@ impl DbClient {
             .map_err(|_| {
                 crate::Error::InvalidInput("chunk replacement timed out after 120s".into())
             })??;
+        response.check()?;
+        Ok(())
+    }
+
+    async fn stage_chunks(
+        &self,
+        generation: &str,
+        chunks: &[crate::db::models::ChunkRecord],
+    ) -> Result<()> {
+        let records: Vec<ChunkStageRecord> = chunks
+            .iter()
+            .map(|chunk| ChunkStageRecord {
+                group: chunk.group.clone(),
+                page: chunk.page.clone(),
+                generation: generation.to_string(),
+                chunk_index: chunk.chunk_index,
+                chunk_text: chunk.chunk_text.clone(),
+                heading_path: chunk.heading_path.clone(),
+                embedding: chunk.embedding.clone(),
+                model: chunk.model.clone(),
+                dimensions: chunk.dimensions,
+                created_at: chunk.created_at,
+            })
+            .collect();
+        for batch in records.chunks(CHUNK_STAGE_BATCH_SIZE) {
+            let query = self
+                .query(CHUNK_STAGE_INSERT_SQL)
+                .bind(("records", batch.to_vec()));
+            let response = tokio::time::timeout(std::time::Duration::from_secs(120), query)
+                .await
+                .map_err(|_| {
+                    crate::Error::InvalidInput("chunk staging timed out after 120s".into())
+                })??;
+            response.check()?;
+        }
+        Ok(())
+    }
+
+    async fn commit_staged_chunks(
+        &self,
+        page_id: &surrealdb::types::RecordId,
+        generation: &str,
+        new_len: usize,
+    ) -> Result<()> {
+        let query = self
+            .query(CHUNK_STAGE_COMMIT_SQL)
+            .bind(("page_id", page_id.clone()))
+            .bind(("generation", generation.to_string()))
+            .bind(("new_len", new_len as i64))
+            .bind(("max", i64::MAX));
+        let response = tokio::time::timeout(std::time::Duration::from_secs(600), query)
+            .await
+            .map_err(|_| {
+                crate::Error::InvalidInput("staged chunk commit timed out after 600s".into())
+            })??;
+        response.check()?;
+        Ok(())
+    }
+
+    async fn delete_chunk_stage(
+        &self,
+        page_id: &surrealdb::types::RecordId,
+        generation: &str,
+    ) -> Result<()> {
+        let response = self
+            .query("DELETE chunk_stage WHERE page = $page_id AND generation = $generation")
+            .bind(("page_id", page_id.clone()))
+            .bind(("generation", generation.to_string()))
+            .await?;
+        response.check()?;
+        Ok(())
+    }
+
+    pub async fn mark_page_chunk_failure(
+        &self,
+        page_id: &surrealdb::types::RecordId,
+        error: &str,
+    ) -> Result<()> {
+        let response = self
+            .query(
+                "UPDATE $page_id SET pipeline_version = 'reindex-required'; \
+                 UPDATE crawl_url SET index_status = 'failed', error = $error \
+                 WHERE page = $page_id",
+            )
+            .bind(("page_id", page_id.clone()))
+            .bind(("error", error.to_string()))
+            .await?;
+        response.check()?;
+        Ok(())
+    }
+
+    pub async fn mark_page_for_reindex(&self, group: &str, url: &str) -> Result<()> {
+        let page_id = super::ids::page_id(group, url);
+        let response = self
+            .query(
+                "UPDATE $page_id SET pipeline_version = 'reindex-required'; \
+                 UPDATE crawl_url SET index_status = 'failed', error = 'reindex requested' \
+                 WHERE page = $page_id",
+            )
+            .bind(("page_id", page_id))
+            .await?;
         response.check()?;
         Ok(())
     }

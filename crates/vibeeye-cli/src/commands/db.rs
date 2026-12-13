@@ -91,6 +91,7 @@ pub(super) async fn db_command(command: DbCommands) -> Result<()> {
             limit,
             output,
         } => db_retry_urls(&client, &group, &category, limit, output).await,
+        DbCommands::Reindex { group, url } => db_reindex(&client, &group, &url).await,
         DbCommands::Query {
             query,
             group,
@@ -378,6 +379,13 @@ async fn db_retry_urls(
     } else {
         print!("{text}");
     }
+    Ok(())
+}
+
+#[cfg(feature = "surrealdb")]
+async fn db_reindex(client: &vibeeye_app::db::DbClient, group: &str, url: &str) -> Result<()> {
+    client.mark_page_for_reindex(group, url).await?;
+    println!("Marked page for reindex: {url}");
     Ok(())
 }
 

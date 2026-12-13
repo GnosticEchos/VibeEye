@@ -238,6 +238,7 @@ vibe-eye db audit <group> -l 200 -f json                  # Detailed audit repor
 vibe-eye db audit <group> --emit-config --domain example.com
 vibe-eye db audit <group> --failure-category bot-challenge --failure-urls
 vibe-eye db retry-urls <group> --category bot-challenge -l 50
+vibe-eye db reindex <group> --url <url>                 # Force one page to be re-chunked
 vibe-eye db query "<query>" -g <group> -l 10 -f json     # BM25 full-text search
 vibe-eye db vector "<query>" -g <group> -l 10 -f json    # Vector similarity search
 vibe-eye db hybrid "<query>" -g <group> -l 10 -f json    # Hybrid search (BM25 + vector)
@@ -490,6 +491,12 @@ vibe-eye crawl --config ~/.config/vibe-eye/crawl.toml \
 ```
 
 Language-policy failures cannot be retried. Every crawl attempt is retained in `crawl_url_attempt`, including requested and final URLs, so a successful retry does not erase the original failure diagnostics. Redirect ghosts are removed from current `crawl_url` state while remaining in attempt history.
+
+If embedding fails after a page was persisted, mark it for a forced re-chunk and re-crawl it:
+
+```bash
+vibe-eye db reindex surrealdb_com --url https://surrealdb.com/docs/llms-full.txt
+```
 
 ### Environment variables
 

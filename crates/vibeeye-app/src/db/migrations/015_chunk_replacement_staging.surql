@@ -1,0 +1,14 @@
+DEFINE TABLE IF NOT EXISTS chunk_stage TYPE NORMAL SCHEMAFULL PERMISSIONS NONE;
+
+DEFINE FIELD IF NOT EXISTS `group` ON chunk_stage TYPE string ASSERT $value != NONE PERMISSIONS FULL;
+DEFINE FIELD IF NOT EXISTS page ON chunk_stage TYPE record<page> PERMISSIONS FULL;
+DEFINE FIELD IF NOT EXISTS generation ON chunk_stage TYPE string ASSERT $value != NONE PERMISSIONS FULL;
+DEFINE FIELD IF NOT EXISTS chunk_index ON chunk_stage TYPE int PERMISSIONS FULL;
+DEFINE FIELD IF NOT EXISTS chunk_text ON chunk_stage TYPE string PERMISSIONS FULL;
+DEFINE FIELD IF NOT EXISTS heading_path ON chunk_stage TYPE array<string> PERMISSIONS FULL;
+DEFINE FIELD IF NOT EXISTS embedding ON chunk_stage TYPE array<float> PERMISSIONS FULL;
+DEFINE FIELD IF NOT EXISTS model ON chunk_stage TYPE string PERMISSIONS FULL;
+DEFINE FIELD IF NOT EXISTS dimensions ON chunk_stage TYPE int PERMISSIONS FULL;
+DEFINE FIELD IF NOT EXISTS created_at ON chunk_stage TYPE datetime PERMISSIONS FULL;
+
+DEFINE INDEX IF NOT EXISTS idx_chunk_stage_page_generation ON chunk_stage FIELDS page, generation;

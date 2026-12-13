@@ -237,6 +237,7 @@ async fn test_reset_group_clears_observability_tables() -> Result<()> {
     for table in [
         "page",
         "chunk",
+        "chunk_stage",
         "discovered",
         "crawl_url_attempt",
         "crawl_url",
@@ -355,6 +356,45 @@ async fn test_replace_chunks_is_atomic_per_batch() -> Result<()> {
         .await?;
     let rows: Vec<serde_json::Value> = resp.take(0)?;
     assert!(rows.iter().all(|r| r["chunk_text"] == "new"));
+    Ok(())
+}
+
+#[cfg(feature = "embeddings")]
+#[tokio::test]
+async fn test_large_chunk_replacement_uses_staging() -> Result<()> {
+    let db = DbClient::connect_mem().await?;
+    db.use_ns_db("test", &crate::db::unique_test_db()).await?;
+    db.bootstrap().await?;
+
+    let page = PageRecord {
+        id: None,
+        group: "g".to_string(),
+        url: "https://example.com/staged".to_string(),
+        title: "Staged".to_string(),
+        content: "staged page".to_string(),
+        depth: 0,
+        format: "markdown".to_string(),
+        crawled_at: Utc::now(),
+        meta: None,
+        etag: None,
+        last_modified: None,
+        content_hash: None,
+        pipeline_version: None,
+    };
+    let page_id = db.insert_page(&page).await?;
+    let old: Vec<_> = (0..2).map(|i| make_chunk(&page_id, i, "old")).collect();
+    db.insert_chunks(&old).await?;
+
+    let text = "x".repeat(30_000);
+    let new: Vec<_> = (0..300).map(|i| make_chunk(&page_id, i, &text)).collect();
+    db.replace_chunks_for_page(&page_id, &new).await?;
+
+    assert_eq!(count_chunks_for_page(&db, &page_id).await?, 300);
+    let mut response = db
+        .query("SELECT count() FROM chunk_stage GROUP ALL")
+        .await?;
+    let rows: Vec<serde_json::Value> = response.take(0)?;
+    assert_eq!(rows[0]["count"], 0);
     Ok(())
 }
 

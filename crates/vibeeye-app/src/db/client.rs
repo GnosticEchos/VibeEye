@@ -84,6 +84,7 @@ impl DbClient {
         const BATCH: i64 = 5000;
         for table in [
             "chunk",
+            "chunk_stage",
             "discovered",
             "crawl_url_attempt",
             "crawl_url",
@@ -136,6 +137,7 @@ impl DbClient {
             "REMOVE TABLE IF EXISTS page",
             "REMOVE TABLE IF EXISTS discovered",
             "REMOVE TABLE IF EXISTS chunk",
+            "REMOVE TABLE IF EXISTS chunk_stage",
             "REMOVE TABLE IF EXISTS crawl_url",
             "REMOVE TABLE IF EXISTS crawl_url_attempt",
             "REMOVE TABLE IF EXISTS crawl_job",

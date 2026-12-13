@@ -258,6 +258,13 @@ pub enum DbCommands {
         output: Option<PathBuf>,
     },
 
+    Reindex {
+        group: String,
+
+        #[arg(long)]
+        url: String,
+    },
+
     /// Full-text search (BM25) over a group or all groups
     Query {
         /// Search query string
