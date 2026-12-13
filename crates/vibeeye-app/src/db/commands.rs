@@ -1,6 +1,7 @@
 //! State-mutating database writes (CQRS command side).
 
 use anyhow::Result;
+use chrono::Utc;
 
 use crate::db::DbClient;
 use crate::db::models::{LinkRecord, PageRecord};
@@ -274,7 +275,7 @@ impl DbClient {
 }
 
 #[cfg(feature = "embeddings")]
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 #[cfg(feature = "embeddings")]
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "embeddings")]
@@ -548,6 +549,30 @@ impl DbClient {
             .await?;
         response.check()?;
         Ok(())
+    }
+
+    pub async fn prune_crawl_attempts(&self, group: &str, older_than_days: i64) -> Result<usize> {
+        let before = Utc::now() - chrono::Duration::days(older_than_days.max(0));
+        let mut response = self
+            .query(
+                "SELECT count() AS count FROM crawl_url_attempt \
+                 WHERE `group` = $group AND attempted_at < $before GROUP ALL",
+            )
+            .bind(("group", group.to_string()))
+            .bind(("before", before))
+            .await?;
+        let rows: Vec<serde_json::Value> = response.take(0)?;
+        let count = rows
+            .first()
+            .and_then(|row| row["count"].as_u64())
+            .unwrap_or(0) as usize;
+        let response = self
+            .query("DELETE crawl_url_attempt WHERE `group` = $group AND attempted_at < $before")
+            .bind(("group", group.to_string()))
+            .bind(("before", before))
+            .await?;
+        response.check()?;
+        Ok(count)
     }
 
     /// Ensure the HNSW vector index matches the expected dimension.

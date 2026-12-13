@@ -265,6 +265,16 @@ pub enum DbCommands {
         url: String,
     },
 
+    PruneAttempts {
+        group: String,
+
+        #[arg(long, default_value_t = 30)]
+        older_than_days: i64,
+
+        #[arg(long)]
+        yes: bool,
+    },
+
     /// Full-text search (BM25) over a group or all groups
     Query {
         /// Search query string

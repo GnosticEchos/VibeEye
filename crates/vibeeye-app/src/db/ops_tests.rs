@@ -194,6 +194,33 @@ async fn test_reset_all_leaves_clean_slate() -> Result<()> {
 }
 
 #[tokio::test]
+async fn test_prune_crawl_attempts_removes_old_rows() -> Result<()> {
+    let db = DbClient::connect_mem().await?;
+    db.use_ns_db("test", &crate::db::unique_test_db()).await?;
+    db.bootstrap().await?;
+    db.query(
+        "CREATE crawl_url_attempt:old SET `group` = 'g', url = 'https://example.com/old', \
+         requested_url = NONE, depth = 0, http_status = 404, error = 'HTTP 404', \
+         filter_reason = NONE, failure_category = 'http-404', backend = 'servo', \
+         index_status = 'failed', page = NONE, job = NONE, attempted_at = time::now() - 40d; \
+         CREATE crawl_url_attempt:new SET `group` = 'g', url = 'https://example.com/new', \
+         requested_url = NONE, depth = 0, http_status = 200, error = NONE, \
+         filter_reason = NONE, failure_category = NONE, backend = 'servo', \
+         index_status = 'indexed', page = NONE, job = NONE, attempted_at = time::now();",
+    )
+    .await?
+    .check()?;
+    let removed = db.prune_crawl_attempts("g", 30).await?;
+    assert_eq!(removed, 1);
+    let mut response = db
+        .query("SELECT count() FROM crawl_url_attempt WHERE `group` = 'g' GROUP ALL")
+        .await?;
+    let rows: Vec<serde_json::Value> = response.take(0)?;
+    assert_eq!(rows[0]["count"], 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_reset_group_clears_observability_tables() -> Result<()> {
     let db = DbClient::connect_mem().await?;
     db.use_ns_db("test", &crate::db::unique_test_db()).await?;

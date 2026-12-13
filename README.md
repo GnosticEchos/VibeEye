@@ -238,6 +238,7 @@ vibe-eye db audit <group> -l 200 -f json                  # Detailed audit repor
 vibe-eye db audit <group> --emit-config --domain example.com
 vibe-eye db audit <group> --failure-category bot-challenge --failure-urls
 vibe-eye db retry-urls <group> --category bot-challenge -l 50
+vibe-eye db prune-attempts <group> --older-than-days 30 --yes
 vibe-eye db reindex <group> --url <url>                 # Force one page to be re-chunked
 vibe-eye db query "<query>" -g <group> -l 10 -f json     # BM25 full-text search
 vibe-eye db vector "<query>" -g <group> -l 10 -f json    # Vector similarity search

@@ -1,0 +1,25 @@
+UPDATE crawl_url SET filter_reason = 'language-policy'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'language policy');
+UPDATE crawl_url SET filter_reason = 'robots-noindex'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'robots noindex');
+UPDATE crawl_url SET filter_reason = 'robots'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'robots');
+UPDATE crawl_url SET filter_reason = 'non-content'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'non-content');
+UPDATE crawl_url SET filter_reason = 'unsupported-document'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'document');
+UPDATE crawl_url SET filter_reason = 'url-rule'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'excluded by rule');
+
+UPDATE crawl_url_attempt SET filter_reason = 'language-policy'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'language policy');
+UPDATE crawl_url_attempt SET filter_reason = 'robots-noindex'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'robots noindex');
+UPDATE crawl_url_attempt SET filter_reason = 'robots'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'robots');
+UPDATE crawl_url_attempt SET filter_reason = 'non-content'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'non-content');
+UPDATE crawl_url_attempt SET filter_reason = 'unsupported-document'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'document');
+UPDATE crawl_url_attempt SET filter_reason = 'url-rule'
+WHERE filter_reason != NONE AND string::contains(string::lowercase(filter_reason), 'excluded by rule');

@@ -76,6 +76,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "021_failure_category_http_precedence",
         include_str!("021_failure_category_http_precedence.surql"),
     ),
+    (
+        "022_normalize_filter_reasons",
+        include_str!("022_normalize_filter_reasons.surql"),
+    ),
 ];
 
 /// Run all pending migrations in order.
@@ -171,10 +175,7 @@ mod tests {
             .await?;
         run_all(&db).await?;
         run_all(&db).await?;
-        assert_eq!(
-            get_version(&db).await?,
-            "021_failure_category_http_precedence"
-        );
+        assert_eq!(get_version(&db).await?, "022_normalize_filter_reasons");
         Ok(())
     }
 
@@ -197,10 +198,7 @@ mod tests {
         assert_eq!(get_version(&db).await?, "", "legacy DB has no version");
 
         run_all(&db).await?;
-        assert_eq!(
-            get_version(&db).await?,
-            "021_failure_category_http_precedence"
-        );
+        assert_eq!(get_version(&db).await?, "022_normalize_filter_reasons");
         Ok(())
     }
 

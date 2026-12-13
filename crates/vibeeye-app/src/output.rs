@@ -87,7 +87,7 @@ impl CrawlResult {
             title: None,
             links_found: 0,
             error: None,
-            filter_reason: Some(reason.to_string()),
+            filter_reason: Some(crate::filter_reasons::normalize(reason)),
             backend: None,
             http_status: None,
             local_storage: None,
