@@ -93,6 +93,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
     let mut total_unchanged = 0usize;
     let mut total_filtered = 0usize;
     let mut total_errors = 0usize;
+    let mut total_rate_limit_ms = 0u128;
 
     let mut session = BrowserSession::queued()
         .await
@@ -131,7 +132,9 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
             session.restart_if_unhealthy().await?;
         }
 
+        let rate_started = Instant::now();
         apply_rate_limit(&url, &opts, &mut host_last_request).await;
+        total_rate_limit_ms += rate_started.elapsed().as_millis();
 
         let mut result = crawl_one_page(
             &url,
@@ -229,6 +232,7 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
         unchanged = total_unchanged,
         filtered = total_filtered,
         errors = total_errors,
+        rate_limit_ms = total_rate_limit_ms,
         "crawl complete"
     );
 
@@ -255,11 +259,13 @@ async fn crawl_one_page(
 
     // Single HTTP probe per page: reused for the freshness check and the
     // capture (BUG-2 — previously probed twice with separate clients).
+    let probe_started = Instant::now();
     let metadata = if std::env::var_os("VIBEYE_TEST_STUB").is_some() {
         None
     } else {
         crate::tools::common::resolve_url_metadata(url).await
     };
+    let probe_ms = probe_started.elapsed().as_millis();
     // Language policy gate: reject non-allowed languages from the probe alone,
     // before the freshness check and before any Servo render. The probe's
     // Content-Language header and static body carry the signals; when the probe
@@ -329,10 +335,12 @@ async fn crawl_one_page(
         }
     }
 
+    let capture_started = Instant::now();
     let capture = match fetch_with_session(url, session, opts, metadata).await {
         Ok(c) => c,
         Err(err) => return error_result(url, depth, &opts.format, &err),
     };
+    let capture_ms = capture_started.elapsed().as_millis();
 
     // Run page validation before any further processing
     let validator = validator::PageValidator::default();
@@ -400,8 +408,16 @@ async fn crawl_one_page(
         .collect();
 
     let meta = extract_structured_meta(session).await.ok();
+    let extract_started = Instant::now();
     let mut result = extract_and_build(url, depth, capture, opts.format, meta);
     result.links = links;
+    tracing::debug!(
+        %url,
+        probe_ms,
+        capture_ms,
+        extract_ms = extract_started.elapsed().as_millis(),
+        "page phase timings"
+    );
     result
 }
 

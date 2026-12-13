@@ -4,6 +4,7 @@
 //! SurrealOutput's fields and the `embed_and_index` entry point.
 
 use super::*;
+use std::time::Instant;
 
 #[cfg(feature = "embeddings")]
 #[derive(Clone)]
@@ -32,22 +33,39 @@ impl SurrealOutput {
             .await?
             .clone();
 
+        let prepare_started = Instant::now();
         let entries = self.prepare_chunks(results, page_ids, config).await;
+        let prepare_ms = prepare_started.elapsed().as_millis();
         if entries.is_empty() {
+            tracing::debug!(prepare_ms, "embedding batch had no eligible chunks");
             return Ok(());
         }
 
+        let probe_started = Instant::now();
         let known_dim = self
             .probe_dimension(&entries, &provider, config.dimensions)
             .await?;
+        let probe_ms = probe_started.elapsed().as_millis();
 
+        let embed_started = Instant::now();
         let (records, monitor, progress) =
             Self::embed_batches(entries, provider, config, &self.group, known_dim).await?;
+        let embed_ms = embed_started.elapsed().as_millis();
 
+        let write_started = Instant::now();
         let count = self
             .insert_chunk_records(records, monitor, progress)
             .await?;
-        tracing::info!(chunks_inserted = count, "chunk indexing complete");
+        let write_ms = write_started.elapsed().as_millis();
+        tracing::info!(
+            pages = results.len(),
+            chunks_inserted = count,
+            prepare_ms,
+            probe_ms,
+            embed_ms,
+            write_ms,
+            "chunk indexing complete"
+        );
         Ok(())
     }
 
