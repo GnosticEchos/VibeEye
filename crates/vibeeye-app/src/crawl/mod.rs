@@ -345,7 +345,8 @@ async fn crawl_one_page(
     // Run page validation before any further processing
     let validator = validator::PageValidator::default();
     if let Err(reason) = validator.validate(&capture) {
-        let filter_reason = validator::filter_reason(&reason).map(str::to_owned);
+        let filter_reason = crate::filter_reasons::FilterReason::classify(&reason)
+            .map(|reason| reason.as_str().to_owned());
         return CrawlResult {
             url: url.to_string(),
             requested_url: url.to_string(),

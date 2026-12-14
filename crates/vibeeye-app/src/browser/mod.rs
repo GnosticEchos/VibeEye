@@ -398,9 +398,3 @@ impl Drop for BrowserSession {
         }
     }
 }
-
-impl Default for BrowserSession {
-    fn default() -> Self {
-        Self::new().expect("default viewport should always initialise")
-    }
-}

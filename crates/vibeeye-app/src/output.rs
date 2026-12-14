@@ -87,7 +87,7 @@ impl CrawlResult {
             title: None,
             links_found: 0,
             error: None,
-            filter_reason: Some(crate::filter_reasons::normalize(reason)),
+            filter_reason: Some(crate::filter_reasons::FilterReason::normalize(reason)),
             backend: None,
             http_status: None,
             local_storage: None,
@@ -291,37 +291,53 @@ impl CrawlOutput for DirectoryOutput {
             crate::Error::InvalidInput(format!("failed to create output directory: {e}"))
         })?;
 
-        let mut state = self.state.lock().await;
-
-        if !state.initialized {
+        // Initialize once. The manifest read happens outside the lock and the
+        // result is re-checked under it, so no `MutexGuard` is held across I/O.
+        if !self.state.lock().await.initialized {
             let existing = read_existing_manifest(&self.dir).await;
-            state.next_index = existing
-                .iter()
-                .filter_map(|entry| {
-                    entry
-                        .get("file")
-                        .and_then(|f| f.as_str())
-                        .and_then(|f| f.split('.').next()?.parse::<usize>().ok())
-                })
-                .max()
-                .unwrap_or(0);
-            state.manifest = existing;
-            state.initialized = true;
+            let mut state = self.state.lock().await;
+            if !state.initialized {
+                state.next_index = existing
+                    .iter()
+                    .filter_map(|entry| {
+                        entry
+                            .get("file")
+                            .and_then(|f| f.as_str())
+                            .and_then(|f| f.split('.').next()?.parse::<usize>().ok())
+                    })
+                    .max()
+                    .unwrap_or(0);
+                state.manifest = existing;
+                state.initialized = true;
+            }
         }
 
         for result in results {
             if result.filter_reason.is_some() {
                 continue;
             }
-            state.next_index += 1;
-            let filename = format!("{:04}.{}", state.next_index, self.ext);
+            // Reserve the filename under the lock, write the file with the
+            // lock released, then record it only once the write succeeded.
+            let filename = {
+                let mut state = self.state.lock().await;
+                state.next_index += 1;
+                format!("{:04}.{}", state.next_index, self.ext)
+            };
             let filepath = self.dir.join(&filename);
             tokio::fs::write(&filepath, &result.content)
                 .await
                 .map_err(|e| crate::Error::InvalidInput(format!("failed to write file: {e}")))?;
-            state.manifest.push(build_manifest_entry(result, &filename));
+            self.state
+                .lock()
+                .await
+                .manifest
+                .push(build_manifest_entry(result, &filename));
         }
 
+        // Flush under the lock so concurrent emits cannot overwrite a newer
+        // manifest with a stale snapshot. Only this one small write stays
+        // inside the guard; the per-page I/O above is the part that must not.
+        let state = self.state.lock().await;
         write_manifest(&self.dir, &state.manifest).await
     }
 }

@@ -24,7 +24,7 @@ pub fn eval_js_with_timeout(
 
     let slot = result_slot.clone();
     webview.evaluate_javascript(script, move |result| {
-        let mut guard = slot.lock().unwrap();
+        let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         *guard = Some(result.map(|v| match v {
             servo::JSValue::String(s) => s,
             other => format!("{other:?}"),
@@ -32,7 +32,11 @@ pub fn eval_js_with_timeout(
     });
 
     let start = Instant::now();
-    while result_slot.lock().unwrap().is_none() {
+    while result_slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .is_none()
+    {
         if start.elapsed() > timeout {
             return Err(crate::Error::Extraction(format!(
                 "{context} timed out (JS callback never fired)"
@@ -42,7 +46,18 @@ pub fn eval_js_with_timeout(
         std::thread::yield_now();
     }
 
-    let guard = result_slot.lock().unwrap();
+    // The evaluation callback can fire before Servo finishes cleaning up
+    // after the script, so queued microtasks may still be pending. Drain a
+    // bounded window so DOM reads observe microtask-driven mutations; the
+    // bound keeps a runaway microtask chain from hanging the engine thread.
+    for _ in 0..10 {
+        servo.spin_event_loop();
+        std::thread::yield_now();
+    }
+
+    let guard = result_slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let js_result = guard
         .as_ref()
         .expect("result populated by callback")
@@ -99,10 +114,15 @@ pub fn extract_text(servo: &Servo, webview: &WebView) -> Result<String> {
 
 /// Extract all link URLs from the live DOM (post-JavaScript execution).
 pub fn extract_dom_links(servo: &Servo, webview: &WebView) -> Result<Vec<String>> {
+    // Serialize as JSON instead of reading the JSValue debug form: the debug
+    // string joins array elements with commas, which corrupts any URL that
+    // legally contains one.
     let script = r#"
-        Array.from(document.querySelectorAll('a[href]'))
-            .map(a => a.href)
-            .filter(h => h && !h.startsWith('javascript:') && !h.startsWith('#'))
+        JSON.stringify(
+            Array.from(document.querySelectorAll('a[href]'))
+                .map(a => a.href)
+                .filter(h => h && !h.startsWith('javascript:') && !h.startsWith('#'))
+        )
     "#;
     let result = eval_js_with_timeout(
         servo,
@@ -112,16 +132,39 @@ pub fn extract_dom_links(servo: &Servo, webview: &WebView) -> Result<Vec<String>
         "extract_dom_links",
     )?;
 
-    // The result is a JS array serialized by SpiderMonkey.
-    // In practice servo::JSValue::to_string() on arrays gives something like
-    // "https://a.com,https://b.com" or "a,b" — handle both.
-    let links: Vec<String> = result
-        .trim_matches(['[', ']'])
-        .split(',')
-        .map(|s| s.trim().trim_matches('"').to_string())
-        .filter(|s| !s.is_empty() && s.starts_with("http"))
-        .collect();
+    let links = parse_dom_links(&result)?;
 
     trace!(link_count = links.len(), "extracted dom links");
     Ok(links)
+}
+
+/// Parse the JSON array emitted by `extract_dom_links`, dropping non-HTTP(S)
+/// schemes. Split out so the comma-in-URL regression is testable without Servo.
+fn parse_dom_links(json: &str) -> Result<Vec<String>> {
+    let links: Vec<String> = serde_json::from_str(json)
+        .map_err(|e| Error::Extraction(format!("dom links JSON parse: {e}")))?;
+    Ok(links
+        .into_iter()
+        .filter(|link| link.starts_with("http"))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_dom_links_keeps_commas_in_urls() {
+        let json =
+            r##"["https://example.com/a,b","https://example.com/c","javascript:void(0)","#frag"]"##;
+        assert_eq!(
+            parse_dom_links(json).unwrap(),
+            vec!["https://example.com/a,b", "https://example.com/c"]
+        );
+    }
+
+    #[test]
+    fn parse_dom_links_rejects_malformed_json() {
+        assert!(parse_dom_links("https://a.com,https://b.com").is_err());
+    }
 }

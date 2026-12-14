@@ -19,7 +19,7 @@ pub mod discovery;
 pub mod embed;
 pub mod error;
 pub mod extraction;
-pub mod filter_reasons;
+mod filter_reasons;
 pub mod language_codes;
 pub mod output;
 #[cfg(feature = "embeddings")]

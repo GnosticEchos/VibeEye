@@ -224,9 +224,13 @@ impl crate::output::CrawlOutput for SurrealOutput {
     }
 
     async fn finish_job(&self, stats: crate::output::JobStats) -> crate::Result<()> {
-        if let Some(id) = self.job_id.lock().await.as_ref() {
+        // Clone out of the guard before awaiting: holding a MutexGuard across
+        // an `.await` compiles for tokio's Send guard but is the deadlock-prone
+        // pattern the Tokio book warns about.
+        let job_id = self.job_id.lock().await.clone();
+        if let Some(id) = job_id {
             self.client
-                .finish_crawl_job(id, stats)
+                .finish_crawl_job(&id, stats)
                 .await
                 .map_err(|e| crate::Error::Database(e.to_string()))?;
         }

@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 use super::DbClient;
-use super::failures::legacy_filter_reason;
+use crate::filter_reasons::FilterReason;
 
 mod candidates;
 pub mod config;
@@ -269,7 +269,7 @@ async fn load_attempts(client: &DbClient, group: &str) -> Result<Vec<AuditAttemp
             let filter_reason = optional_string_field(&row, "filter_reason").or_else(|| {
                 error
                     .as_deref()
-                    .and_then(legacy_filter_reason)
+                    .and_then(FilterReason::legacy_filter_reason)
                     .map(str::to_owned)
             });
             let failure_category = optional_string_field(&row, "failure_category");

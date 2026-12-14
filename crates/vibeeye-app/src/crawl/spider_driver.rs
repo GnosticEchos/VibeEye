@@ -321,8 +321,8 @@ pub async fn run(opts: CrawlOptions) -> Result<()> {
                     r
                 }
                 Err(reason) => {
-                    let filter_reason =
-                        crate::crawl::validator::filter_reason(&reason).map(str::to_owned);
+                    let filter_reason = crate::filter_reasons::FilterReason::classify(&reason)
+                        .map(|reason| reason.as_str().to_owned());
                     if filter_reason.is_some() {
                         filtered += 1;
                     } else {

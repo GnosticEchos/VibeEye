@@ -80,6 +80,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "022_normalize_filter_reasons",
         include_str!("022_normalize_filter_reasons.surql"),
     ),
+    (
+        "023_filter_reason_robots_repair",
+        include_str!("023_filter_reason_robots_repair.surql"),
+    ),
 ];
 
 /// Run all pending migrations in order.
@@ -175,7 +179,7 @@ mod tests {
             .await?;
         run_all(&db).await?;
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "022_normalize_filter_reasons");
+        assert_eq!(get_version(&db).await?, "023_filter_reason_robots_repair");
         Ok(())
     }
 
@@ -198,7 +202,62 @@ mod tests {
         assert_eq!(get_version(&db).await?, "", "legacy DB has no version");
 
         run_all(&db).await?;
-        assert_eq!(get_version(&db).await?, "022_normalize_filter_reasons");
+        assert_eq!(get_version(&db).await?, "023_filter_reason_robots_repair");
+        Ok(())
+    }
+
+    /// 022/023 must normalize legacy reasons without downgrading a stored
+    /// canonical `robots-noindex` to `robots` (the broad robots rule matches
+    /// it too), and 023 must restore it where the error text still says so.
+    #[tokio::test]
+    async fn test_022_keeps_robots_noindex_distinct() -> Result<()> {
+        let db = surrealdb::engine::any::connect("mem://").await?;
+        db.use_ns("test")
+            .use_db(crate::db::unique_test_db())
+            .await?;
+
+        // Apply through 021, then pin the version so only 022/023 run.
+        for (name, sql) in MIGRATIONS
+            .iter()
+            .take_while(|(name, _)| *name <= "021_failure_category_http_precedence")
+        {
+            let response = db.query(*sql).await?;
+            response
+                .check()
+                .map_err(|e| anyhow::anyhow!("setup {name} failed: {e}"))?;
+        }
+        set_version(&db, "021_failure_category_http_precedence").await?;
+
+        let response = db
+            .query(
+                "CREATE crawl_url:['g','a'] SET `group` = 'g', url = 'a', depth = 0, index_status = 'filtered', filter_reason = 'robots-noindex';\
+                 CREATE crawl_url:['g','b'] SET `group` = 'g', url = 'b', depth = 0, index_status = 'filtered', filter_reason = 'robots noindex';\
+                 CREATE crawl_url:['g','c'] SET `group` = 'g', url = 'c', depth = 0, index_status = 'filtered', filter_reason = 'robots disallowed';\
+                 CREATE crawl_url:['g','d'] SET `group` = 'g', url = 'd', depth = 0, index_status = 'filtered', filter_reason = 'excluded by rule: /x/';\
+                 CREATE crawl_url:['g','e'] SET `group` = 'g', url = 'e', depth = 0, index_status = 'filtered', filter_reason = 'url-rule';\
+                 CREATE crawl_url:['g','f'] SET `group` = 'g', url = 'f', depth = 0, index_status = 'filtered', filter_reason = 'language policy: ja';\
+                 CREATE crawl_url:['g','g'] SET `group` = 'g', url = 'g', depth = 0, index_status = 'failed', filter_reason = 'robots', error = 'robots noindex meta tag';",
+            )
+            .await?;
+        response.check()?;
+
+        run_all(&db).await?;
+
+        let mut response = db
+            .query("SELECT url, filter_reason FROM crawl_url ORDER BY url")
+            .await?;
+        let rows: Vec<serde_json::Value> = response.take(0)?;
+        let by_url: std::collections::HashMap<&str, &str> = rows
+            .iter()
+            .filter_map(|row| Some((row["url"].as_str()?, row["filter_reason"].as_str()?)))
+            .collect();
+        assert_eq!(by_url["a"], "robots-noindex", "canonical value kept");
+        assert_eq!(by_url["b"], "robots-noindex", "spaced form normalized");
+        assert_eq!(by_url["c"], "robots", "plain robots stays robots");
+        assert_eq!(by_url["d"], "url-rule");
+        assert_eq!(by_url["e"], "url-rule", "canonical url-rule kept");
+        assert_eq!(by_url["f"], "language-policy");
+        assert_eq!(by_url["g"], "robots-noindex", "023 restores from error");
         Ok(())
     }
 
