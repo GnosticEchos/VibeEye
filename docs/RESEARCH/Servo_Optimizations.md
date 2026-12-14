@@ -1,5 +1,12 @@
-# Servo 0.8.0 Engine & Experimental Feature Optimization Guide
+# Servo Engine & Experimental Feature Optimization Guide
 
+> **Status (2026-12-14):** reference guide, audited against Servo 0.8.0; the
+> project now pins Servo 0.9.0. Adopted since the audit: `load_web_resource`
+> subresource filtering, console-message diagnostics, headless preferences, and
+> periodic cache/cookie clearing. Still open: pre-page-load script injection
+> (`UserContentManager`/`UserScript`) and a condvar-based waker — see
+> `docs/BACKLOG.md`.
+>
 > **Audit Date**: 2026-11-19  
 > **Sources**: Crawled Servo Book corpus in SurrealDB (`group = 'book_servo_org'`, 65 pages / 489 chunks queried via `vibe-eye db hybrid` & `vibe-eye db vector`) cross-referenced with the `servo 0.8.0` and `servo-config 0.8.0` crate sources.
 

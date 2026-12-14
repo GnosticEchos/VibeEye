@@ -33,8 +33,10 @@ planned improvements, see [GitHub Issues](https://github.com/GnosticEchos/VibeEy
   and Servo keep separate cookie jars, so a challenge solved elsewhere does not authorize
   the crawler. Sites that hard-block (GitHub) yield 0 chunks; that is expected.
 - **Memory:** A single Servo instance grows over long crawls (5–7 GB observed past
-  2,300 pages). In-process restart is unsupported, so "engine under pressure"
-  warnings are informational — size the machine for the crawl.
+  2,300 pages). In-process restart is unsupported; under memory pressure VibeEye
+  performs a bounded soft reset (drops the active WebView, clears HTTP cache and
+  cookies) and continues. It is a mitigation, not a restart — size the machine for
+  the crawl.
 - **Document extraction:** Text-based PDFs and Office files only. There is no OCR, so
   scanned or image-only documents extract no text and are skipped.
 - **Language policy:** Rejected languages are emitted as failed results, so they are

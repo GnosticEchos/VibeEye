@@ -647,7 +647,7 @@ Otherwise                  ──► Use raw HTML links (static site)
 | **vibeeye-core** | Domain types (`ContentFormat`, `Viewport`, `RenderedBuffer`, `VibeError`) | serde, thiserror, chrono |
 | **vibeeye-app** | Browser session, crawl engine, extraction, chunking, embeddings, SurrealDB client | Servo, surrealdb, scraper, tokio |
 | **vibeeye-cli** | `vibe-eye` binary with clap CLI + help-tree introspection | clap, comfy-table, indicatif |
-| **vibeeye-mcp** | MCP server exposing 12 tools via stdio transport (10 without embeddings) | rust-mcp-sdk, schemars |
+| **vibeeye-mcp** | MCP server exposing 12 tools via stdio transport (10 without embeddings) | rmcp, schemars |
 
 ### Thin UI design pattern
 
@@ -668,8 +668,8 @@ the shared `DbClient` and embedding APIs directly.
 │   vibeeye-cli    │   │    vibeeye-mcp          │
 │  (vibe-eye bin)  │   │  (MCP stdio server)    │
 │                  │   │                         │
-│  clap dispatch   │   │  rust-mcp-sdk dispatch  │
-│  → commands.rs   │   │  → handler.rs           │
+│  clap dispatch   │   │  rmcp dispatch          │
+│  → commands.rs   │   │  → server.rs            │
 └──────────────────┘   └────────────────────────┘
 ```
 
@@ -768,7 +768,7 @@ Every result carries provenance: `page_url`, `heading_path`, `crawled_at` (when 
 - **Servo alpha quality:** Servo 0.9.0 is pre-1.0. Some sites may render differently than Chromium. The engine decouples WebGL from default features, eliminating headless WebGL panics. SpiderMonkey has a global mutex destructor that can segfault on normal process exit — VibeEye mitigates this with `libc::_exit(0)`.
 - **SPA edge cases:** Some client-side routing patterns (Astro partial hydration, heavy WASM) may not settle properly.
 - **Anti-bot protection:** Challenge interstitials (Netlify "verifying your connection", Cloudflare "checking your browser") are detected and dropped, but **not solved** — Servo 0.9.0 renders the Cloudflare challenge widget, but verification still does not pass. There is no interactive browser, and the probe and Servo have separate cookie jars. Challenge pages that pass as normal content still slip through; sites that hard-block (GitHub) yield 0 chunks, which is expected.
-- **Memory:** A single Servo instance grows over long crawls (5–7 GB observed on 2,300+ pages). In-process restart is unsupported, so pressure warnings are informational. The box needs headroom for big crawls.
+- **Memory:** A single Servo instance grows over long crawls (5–7 GB observed on 2,300+ pages). In-process restart is unsupported; under memory pressure VibeEye performs a bounded soft reset (drops the active WebView, clears HTTP cache and cookies) and continues. That is a mitigation, not a restart, so the box still needs headroom for big crawls.
 - **Document extraction:** Text-based PDFs/Office files only — no OCR, so scanned/image-only documents yield no text and are skipped.
 - **Embedding concurrency:** FLM on AMD NPU is single-threaded — set `embed_concurrency = 1` to avoid lockups.
 - **CPU embeddings:** The fastembed backend is CPU-only; large crawls are embedding-bound (a 77k-chunk crawl took ~1h54m on 32 cores).

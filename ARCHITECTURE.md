@@ -153,8 +153,8 @@ flowchart LR
 │  (vibe-eye bin)  │   │   (MCP stdio server)   │
 │                  │   │                        │
 │  cli.rs          │   │  main.rs               │
-│  commands.rs     │   │  handler.rs            │
-│  format.rs       │   │  tools.rs              │
+│  commands/       │   │  params.rs             │
+│  format.rs       │   │  server.rs             │
 │  help_tree/      │   │                        │
 └──────────────────┘   └────────────────────────┘
 ```

@@ -1,5 +1,10 @@
 # Crawl Improvements Plan
 
+> **Status (2026-12-14):** reference for deferred ideas. Several items landed
+> (configurable discovered-URL limit, `Option` depth/page limits, sitemap
+> discovery, language policy); the remaining proposals are tracked in
+> `docs/BACKLOG.md` under "Crawl coverage".
+
 ## Problem Summary
 
 1. **Hard-coded `MAX_DISCOVERED_URLS = 5000`** stops URL discovery prematurely

@@ -1,9 +1,8 @@
 # VibeEye Architectural Patterns
 
-Distilled from the research corpus in `docs/RESEARCH/` (code-quality review, crawl
-comparison, SurrealDB schema review, hybrid-search findings, Spider analyses, crawl
-improvements). These are the patterns we commit to; the research documents explain
-*why* each one exists.
+Distilled from the research corpus (see `docs/RESEARCH/` and `docs/BACKLOG.md`; the
+original analyses remain in git history). These are the patterns we commit to; the
+research documents explain *why* each one exists.
 
 ---
 
