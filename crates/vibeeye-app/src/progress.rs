@@ -23,6 +23,10 @@ impl ProgressReporter {
         self.bar.inc(delta);
     }
 
+    pub fn suspend<F: FnOnce()>(&self, action: F) {
+        self.bar.suspend(action);
+    }
+
     pub fn finish(&self) {
         self.bar.finish_with_message("done");
     }

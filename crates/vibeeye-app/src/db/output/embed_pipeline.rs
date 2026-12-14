@@ -273,7 +273,11 @@ impl SurrealOutput {
                 }
             }
             if last_report.elapsed().as_secs() >= 30 {
-                monitor.report();
+                let report = monitor.clone();
+                progress
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .suspend(|| report.report());
                 last_report = std::time::Instant::now();
             }
         }
