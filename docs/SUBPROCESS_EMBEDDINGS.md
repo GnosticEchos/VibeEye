@@ -18,38 +18,53 @@ Extend `[embeddings]` in `~/.config/vibe-eye/crawl.toml`:
 [embeddings]
 provider = "subprocess"        # aliases: "osmos", "embed"
 binary = "embed-osmos"         # required; a path or a PATH lookup
-model = "decision"             # alias sent in every request
+model = "decision"             # alias sent in every request; optional when the child has one --model
 args = [                       # extra argv, e.g. the model/tokenizer wiring
   "--tokenizer", "/home/me/Projects/models/qwen3-embedding-0.6b/tokenizer.json",
   "--model", "decision=/home/me/Projects/models/qwen3-embedding-0.6b/Qwen3-Embedding-0.6B-Q8_0.gguf",
 ]
 # protocol = "jsonl"           # v1; "binary" reserved
+# protocol_version = 1         # reserved, echoed in requests once binary lands
 context_window = 32768
 dimensions = 1024              # optional; cross-checked against the response dim
 chunk_size = 512
 chunk_overlap = 50
 embed_concurrency = 4
-startup_timeout_ms = 10000      # default
+startup_timeout_ms = 10000      # default; 0 = eager spawn at construction
 request_timeout_ms = 60000      # default
-max_restarts = 3               # default
+max_restarts = 3               # default; a rolling window, reset after healthy requests
 ```
 
 Existing fields keep their meaning: `context_window`, `dimensions`,
 `chunk_size`, `chunk_overlap`, `embed_concurrency`, `model`.
 `endpoint`/`endpoints`/`api_key` are ignored for this provider.
 The binary and its arguments are opaque to VibeEye: it never learns whether
-the child is ROCm, Vulkan, or a test stub.
+the child is ROCm, Vulkan, or a test stub. Two guards on `args`:
+
+- It must not contain flags that change the child's `stdin`/`stdout` contract
+  (`-f`/`--file`, `--format`, and later `--binary`). VibeEye owns the pipe; the
+  provider validates `args` against that list and refuses a bad config.
+- VibeEye appends nothing after `args`. `model`, when set, is only the alias
+  placed in each request body; if the child is configured with exactly one
+  `--model`, `model` may be omitted and the child resolves its own alias.
 
 ## Process lifecycle
 
 - One child per `SubprocessProvider`, spawned lazily on the first embed (or
   eagerly at construction when `startup_timeout_ms > 0`).
 - `stdin`/`stdout` are piped; the child's `stderr` is forwarded to VibeEye's
-  tracing at `info` so engine diagnostics stay visible.
-- Requests are serialized per child (`Mutex`). `embed_concurrency` continues to
-  batch at the chunking layer above the provider.
+  tracing at `debug` tagged with the in-flight request id (engine diagnostics
+  stay visible without flooding `info`).
+- Requests are serialized per child (`Mutex`): the provider **writes one
+  request, then reads one response**, never pipelines two writes before
+  reading. `embed_concurrency` continues to batch at the chunking layer above
+  the provider.
+- The response `id` must equal the request `id`; an out-of-order or stale
+  response is rejected (child killed and restarted), never silently paired.
 - On child exit: in-flight request fails, then the child is restarted with
-  exponential backoff, at most `max_restarts` times per provider lifetime.
+  exponential backoff. `max_restarts` applies to a rolling window and the
+  counter resets after a run of healthy requests, so a long-lived app keeps
+  recovering.
 - On `Drop`: close `stdin`, wait up to 1 s, then kill and reap.
 - A request that exceeds `request_timeout_ms` kills and restarts the child.
 
@@ -67,7 +82,9 @@ Response, one line on `stdout`:
 {"id":1,"model":"decision","dim":1024,"embeddings":[[0.01,-0.02]]}
 ```
 
-On failure the child answers with an error object rather than staying silent:
+On failure the child answers with an error object rather than staying silent
+(implemented in embed-core; a child that stays alive without answering is
+treated as a timeout by the provider, not as a hang):
 
 ```json
 {"id":1,"model":"decision","dim":0,"embeddings":[],"error":"..."}
@@ -75,7 +92,9 @@ On failure the child answers with an error object rather than staying silent:
 
 Rules:
 
-- `id` is monotonic per provider process; the response must echo it.
+- `id` is monotonic per provider process; the response must echo it, and a
+  mismatch is rejected.
+- `protocol_version` is reserved for the binary handshake; v1 JSONL omits it.
 - UTF-8, one message per line, no embedded newlines (JSON escapes them).
 - `embeddings.len()` must equal `texts.len()`, and every vector must have
   length `dim`.
