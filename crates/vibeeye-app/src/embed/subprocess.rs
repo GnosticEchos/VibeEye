@@ -8,11 +8,11 @@
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
@@ -23,6 +23,50 @@ const BANNED_ARGS: &[&str] = &["-f", "--file", "--format", "--binary"];
 
 /// Healthy responses before the restart budget resets.
 const HEALTHY_RESET: u32 = 16;
+
+/// Longest accepted response line (a misbehaving child must not buffer GBs).
+const MAX_RESPONSE_LINE: usize = 8 << 20;
+
+/// Exponential backoff before respawning: 250 ms, 500 ms, 1 s, capped.
+fn backoff(failures: u32) -> Duration {
+    let shift = failures.saturating_sub(1).min(4);
+    Duration::from_millis(250u64 << shift).min(Duration::from_secs(5))
+}
+
+/// Reads one line with a hard byte cap. `None` at EOF.
+async fn read_line_bounded<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    max: usize,
+) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    loop {
+        let (data, consumed, done) = {
+            let chunk = r.fill_buf().await?;
+            if chunk.is_empty() {
+                return Ok(if buf.is_empty() {
+                    None
+                } else {
+                    Some(String::from_utf8_lossy(&buf).into_owned())
+                });
+            }
+            match chunk.iter().position(|&b| b == b'\n') {
+                Some(i) => (&chunk[..i], i + 1, true),
+                None => (chunk, chunk.len(), false),
+            }
+        };
+        if buf.len() + data.len() > max {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("response line exceeds {max} bytes"),
+            ));
+        }
+        buf.extend_from_slice(data);
+        r.consume(consumed);
+        if done {
+            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        }
+    }
+}
 
 #[derive(Debug, Serialize)]
 struct Request<'a> {
@@ -48,6 +92,9 @@ struct ChildIo {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    /// Per-child request id for stderr tagging (a restarted child gets a new
+    /// cell, so delayed lines from the old one cannot be misattributed).
+    current_id: Arc<AtomicU64>,
 }
 
 impl Drop for ChildIo {
@@ -62,6 +109,7 @@ struct State {
     started: bool,
     failures: u32,
     healthy: u32,
+    next_spawn_at: Option<Instant>,
 }
 
 /// Embeddings from a local subprocess (e.g. `embed-osmos`, `embed-vulkan`).
@@ -76,7 +124,6 @@ pub struct SubprocessProvider {
     max_restarts: u32,
     state: Arc<Mutex<State>>,
     next_id: Arc<AtomicU64>,
-    current_id: Arc<AtomicU64>,
 }
 
 impl SubprocessProvider {
@@ -108,7 +155,6 @@ impl SubprocessProvider {
             max_restarts: config.max_restarts(),
             state: Arc::new(Mutex::new(State::default())),
             next_id: Arc::new(AtomicU64::new(1)),
-            current_id: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -124,8 +170,9 @@ impl SubprocessProvider {
             .with_context(|| format!("spawn embedding child {}", self.binary))?;
         let stdin = child.stdin.take().context("child stdin")?;
         let stdout = child.stdout.take().context("child stdout")?;
+        let current_id = Arc::new(AtomicU64::new(0));
         if let Some(stderr) = child.stderr.take() {
-            let current = self.current_id.clone();
+            let current = current_id.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -140,6 +187,7 @@ impl SubprocessProvider {
             child,
             stdin,
             stdout: BufReader::new(stdout),
+            current_id,
         })
     }
 
@@ -150,10 +198,18 @@ impl SubprocessProvider {
         }
         let mut st = self.state.lock().await;
         if st.io.is_none() {
+            if let Some(at) = st.next_spawn_at.take() {
+                let now = Instant::now();
+                if at > now {
+                    tokio::time::sleep(at - now).await;
+                }
+            }
             st.io = Some(self.spawn().await?);
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.current_id.store(id, Ordering::Relaxed);
+        if let Some(io) = st.io.as_ref() {
+            io.current_id.store(id, Ordering::Relaxed);
+        }
         let line = serde_json::to_string(&Request {
             id,
             model: &self.model,
@@ -166,11 +222,9 @@ impl SubprocessProvider {
             let fut = async {
                 io.stdin.write_all(line.as_bytes()).await?;
                 io.stdin.flush().await?;
-                let mut resp_line = String::new();
-                let n = io.stdout.read_line(&mut resp_line).await?;
-                if n == 0 {
-                    bail!("embed child closed stdout");
-                }
+                let resp_line = read_line_bounded(&mut io.stdout, MAX_RESPONSE_LINE)
+                    .await?
+                    .context("embed child closed stdout")?;
                 let resp: Response = serde_json::from_str(resp_line.trim())
                     .with_context(|| format!("child response: {}", resp_line.trim()))?;
                 Ok::<Response, anyhow::Error>(resp)
@@ -208,18 +262,21 @@ impl SubprocessProvider {
             return Err(anyhow::anyhow!("embed child error: {e}"));
         }
         if resp.embeddings.len() != texts.len() {
-            bail!(
+            let e = anyhow::anyhow!(
                 "child returned {} embeddings for {} texts",
                 resp.embeddings.len(),
                 texts.len()
             );
+            return self.fail(&mut st, e).await;
         }
         if resp.dim == 0 || resp.embeddings.iter().any(|v| v.len() != resp.dim) {
-            bail!(
+            let widths: Vec<usize> = resp.embeddings.iter().map(Vec::len).collect();
+            let e = anyhow::anyhow!(
                 "child embeddings do not match dim {} (widths {:?})",
                 resp.dim,
-                resp.embeddings.iter().map(Vec::len).collect::<Vec<_>>()
+                widths
             );
+            return self.fail(&mut st, e).await;
         }
         let _ = resp.model;
 
@@ -233,10 +290,16 @@ impl SubprocessProvider {
     }
 
     async fn fail<T>(&self, st: &mut State, err: anyhow::Error) -> Result<T> {
-        st.io = None; // Drop kills the child
+        // Kill and reap before the next spawn can race the old process's
+        // teardown (a 4B model holds GBs of UMA).
+        if let Some(mut io) = st.io.take() {
+            let _ = io.child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(5), io.child.wait()).await;
+        }
         st.started = false;
         st.healthy = 0;
         st.failures += 1;
+        st.next_spawn_at = Some(Instant::now() + backoff(st.failures));
         if st.failures > self.max_restarts {
             bail!(
                 "embed child failed ({err}); restart budget of {} exhausted",
@@ -289,6 +352,30 @@ mod tests {
         let p = SubprocessProvider::new(&c).unwrap();
         let err = p.embed_batch(&["x".to_string()]).await.unwrap_err();
         assert!(err.to_string().contains("timed out"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn bad_payload_counts_as_a_child_failure() {
+        let script =
+            r#"while IFS= read -r line; do printf '{"id":1,"dim":3,"embeddings":[[1.0]]}\n'; done"#;
+        let p = SubprocessProvider::new(&cfg(&["-c", script])).unwrap();
+        let err = p.embed_batch(&["x".to_string()]).await.unwrap_err();
+        assert!(err.to_string().contains("do not match dim"), "{err}");
+        let st = p.state.lock().await;
+        assert!(st.next_spawn_at.is_some(), "restart backoff scheduled");
+        assert!(st.io.is_none(), "broken child was dropped");
+    }
+
+    #[tokio::test]
+    async fn bounded_reader_rejects_long_lines() {
+        let data = b"0123456789\n".to_vec();
+        let mut r = BufReader::new(&data[..]);
+        assert!(read_line_bounded(&mut r, 4).await.is_err());
+        let mut r = BufReader::new(&data[..]);
+        assert_eq!(
+            read_line_bounded(&mut r, 16).await.unwrap().as_deref(),
+            Some("0123456789")
+        );
     }
 
     #[test]
