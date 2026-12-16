@@ -113,6 +113,10 @@ jobs:
     name: Test Suite (all features, CLI + MCP)
     runs-on: ubuntu-latest
     needs: quality
+    # The all-features build is the long pole (~33 min: Servo, SurrealDB and
+    # fastembed). Nightly coverage runs the same suite, so feature branches
+    # only pay for it on main.
+    if: github.ref == 'refs/heads/main'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
