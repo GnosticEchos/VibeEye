@@ -574,7 +574,8 @@ args = [                           # opaque to VibeEye; framing flags are refuse
   "--model", "decision=/opt/osmos/models/qwen3-embedding-0.6b/Qwen3-Embedding-0.6B-Q8_0.gguf",
 ]
 context_window = 32768
-dimensions = 1024
+dimensions = 1024                 # must match the model (decision 1024, research 2560)
+query_instruction = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
 chunk_size = 512
 embed_concurrency = 4
 # startup_timeout_ms = 10000
@@ -593,6 +594,10 @@ route = "decision"   # classification/routing only
 
 - The child is spawned lazily, kept resident, restarted with backoff on failure,
   and killed on shutdown. One request is written, one response read.
+- `query_instruction` is model-specific and applied to queries only, never to
+  documents (Qwen3-Embedding shown; bge uses
+  "Represent this sentence for searching relevant passages: "). Leave it unset
+  for models that need no instruction.
 - `binary` must be on `PATH` or absolute; models and `tokenizer.json` are not
   managed by VibeEye.
 - Deployment: install the binary system-wide (e.g. `/usr/local/bin/embed-osmos`),

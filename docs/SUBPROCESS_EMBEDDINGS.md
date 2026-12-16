@@ -27,6 +27,7 @@ args = [                       # extra argv, e.g. the model/tokenizer wiring
 # protocol_version = 1         # reserved, echoed in requests once binary lands
 context_window = 32768
 dimensions = 1024              # optional; cross-checked against the response dim
+query_instruction = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
 chunk_size = 512
 chunk_overlap = 50
 embed_concurrency = 4
@@ -62,6 +63,14 @@ the child is ROCm, Vulkan, or a test stub. Two guards on `args`:
 - VibeEye appends nothing after `args`. `model`, when set, is only the alias
   placed in each request body; if the child is configured with exactly one
   `--model`, `model` may be omitted and the child resolves its own alias.
+
+### Prompt shaping
+
+`query_instruction` is prepended to queries only (never documents), at the
+VibeEye call site, before the text reaches the child. It is model-specific:
+Qwen3-Embedding and bge use different instructions, and some models need a
+document-side prefix too (e5's `passage: `), which would be a separate field.
+The binary stays model-agnostic.
 
 ## Process lifecycle
 
