@@ -169,7 +169,7 @@ jobs:
         run: |
           ulimit -s 32768
           cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
-          cargo llvm-cov report --workspace --all-features
+          cargo llvm-cov report
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v4
