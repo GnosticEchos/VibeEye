@@ -1,0 +1,86 @@
+name: Nightly
+
+on:
+  schedule:
+    # Mondays at 04:00 UTC.
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+# The expensive, non-blocking checks live here so a push stays fast:
+# coverage rebuilds the whole workspace with instrumentation (45 min), and the
+# Servo smoke test cannot initialise EGL on a GPU-less runner.
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  coverage:
+    name: Coverage (llvm-cov)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (Servo/Fontconfig)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev cmake
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Cache cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Generate coverage (all features, enlarged stack)
+        run: |
+          ulimit -s 32768
+          cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
+          cargo llvm-cov report
+
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lcov.info
+          path: lcov.info
+
+  servo-smoke:
+    name: Real Servo Smoke Test
+    runs-on: ubuntu-latest
+    # Non-blocking while Servo-on-CI stability is evaluated
+    # (docs/FOUNDATION_PLAN.md Phase 0.5).
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (Servo/Fontconfig)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev cmake
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+
+      - name: Build release binary
+        run: cargo build --release -p vibeeye-cli
+
+      - name: Snapshot a static page with real Servo
+        run: |
+          ulimit -s 32768
+          timeout 120 ./target/release/vibe-eye snapshot https://example.com

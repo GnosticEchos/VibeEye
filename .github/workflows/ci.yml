@@ -6,6 +6,11 @@ on:
 # Single maintainer: every branch runs CI on push, no PR needed.
 # Add a `pull_request:` trigger back if collaborators join.
 
+# A new push cancels the previous run for the same branch.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -29,6 +34,8 @@ jobs:
 
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -66,6 +73,8 @@ jobs:
 
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
 
       - name: Check compilation
         run: cargo check -p vibeeye-app -p vibeeye-core ${{ matrix.args }}
@@ -94,6 +103,8 @@ jobs:
 
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
 
       - name: Run library tests (without Servo - avoids SpiderMonkey TLS stack overflow)
         run: cargo test --package vibeeye-app --package vibeeye-core
@@ -116,6 +127,8 @@ jobs:
 
       - name: Cache cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
 
       - name: Run full workspace tests (enlarged stack for SpiderMonkey TLS)
         run: |
@@ -136,73 +149,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        uses: taiki-e/install-action@cargo-audit
 
       - name: Run audit
         run: cargo audit
-
-  coverage:
-    name: Coverage (llvm-cov)
-    runs-on: ubuntu-latest
-    needs: quality
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install system dependencies (Servo/Fontconfig)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev cmake
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
-
-      - name: Cache cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov --locked
-
-      - name: Generate coverage (all features, enlarged stack)
-        run: |
-          ulimit -s 32768
-          cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
-          cargo llvm-cov report
-
-      - name: Upload coverage artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: lcov.info
-          path: lcov.info
-
-  servo-smoke:
-    name: Real Servo Smoke Test
-    runs-on: ubuntu-latest
-    needs: quality
-    # Non-blocking while Servo-on-CI stability is evaluated
-    # (docs/FOUNDATION_PLAN.md Phase 0.5).
-    continue-on-error: true
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install system dependencies (Servo/Fontconfig)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libfreetype6-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev cmake
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build release binary
-        run: cargo build --release -p vibeeye-cli
-
-      - name: Snapshot a static page with real Servo
-        run: |
-          ulimit -s 32768
-          timeout 120 ./target/release/vibe-eye snapshot https://example.com
