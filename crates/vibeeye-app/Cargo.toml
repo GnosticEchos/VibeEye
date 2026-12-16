@@ -99,3 +99,7 @@ required-features = ["servo"]
 [[test]]
 name = "crawl_e2e"
 required-features = ["servo"]
+
+[[test]]
+name = "subprocess_live"
+required-features = ["embeddings"]
