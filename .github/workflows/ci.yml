@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
+
+# Single maintainer: every branch runs CI on push, no PR needed.
+# Add a `pull_request:` trigger back if collaborators join.
 
 env:
   CARGO_TERM_COLOR: always
