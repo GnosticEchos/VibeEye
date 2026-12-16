@@ -558,6 +558,49 @@ context_window = 512
 - bge retrieval models get the query instruction prefix applied automatically.
 - Long-context 768-d alternatives are limited — serve those over an OpenAI-compatible endpoint instead.
 
+### Subprocess embeddings (osmos-embed)
+
+No embedding server and no in-process ML runtime: VibeEye can supervise a local
+`embed-osmos` / `embed-vulkan` child over stdin/stdout. Build with the
+`embeddings` feature (no extra feature needed):
+
+```toml
+[global.embeddings]
+provider = "subprocess"            # aliases: "osmos", "embed"
+binary = "embed-osmos"             # PATH name or absolute path
+model = "decision"                 # alias sent in each request
+args = [                           # opaque to VibeEye; framing flags are refused
+  "--tokenizer", "/opt/osmos/models/qwen3-embedding-0.6b/tokenizer.json",
+  "--model", "decision=/opt/osmos/models/qwen3-embedding-0.6b/Qwen3-Embedding-0.6B-Q8_0.gguf",
+]
+context_window = 32768
+dimensions = 1024
+chunk_size = 512
+embed_concurrency = 4
+# startup_timeout_ms = 10000
+# request_timeout_ms = 60000
+# max_restarts = 3
+```
+
+Optional role routing:
+
+```toml
+[global.embeddings.roles]
+document = "research"
+query = "research"   # must match document
+route = "decision"   # classification/routing only
+```
+
+- The child is spawned lazily, kept resident, restarted with backoff on failure,
+  and killed on shutdown. One request is written, one response read.
+- `binary` must be on `PATH` or absolute; models and `tokenizer.json` are not
+  managed by VibeEye.
+- Deployment: install the binary system-wide (e.g. `/usr/local/bin/embed-osmos`),
+  keep GGUFs under a stable directory (e.g. `/opt/osmos/models/`), and make sure
+  the user running VibeEye can read them. No service unit is needed: VibeEye owns
+  the child process.
+- Full contract: [`docs/SUBPROCESS_EMBEDDINGS.md`](docs/SUBPROCESS_EMBEDDINGS.md).
+
 ### Embedding dimension handling
 
 VibeEye auto-detects the embedding vector dimension from the first API response
