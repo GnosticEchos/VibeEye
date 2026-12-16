@@ -43,7 +43,12 @@ impl SurrealOutput {
 
         let probe_started = Instant::now();
         let known_dim = self
-            .probe_dimension(&entries, &provider, config.dimensions)
+            .probe_dimension(
+                &entries,
+                &provider,
+                config.dimensions,
+                config.alias_for("document"),
+            )
             .await?;
         let probe_ms = probe_started.elapsed().as_millis();
 
@@ -115,6 +120,7 @@ impl SurrealOutput {
         entries: &[ChunkEntry],
         provider: &crate::embed::EmbeddingProvider,
         configured_dimension: Option<usize>,
+        alias: &str,
     ) -> anyhow::Result<Option<usize>> {
         if let Some(dimension) = configured_dimension {
             self.client.ensure_embeddings_index(dimension).await?;
@@ -126,7 +132,7 @@ impl SurrealOutput {
             .iter()
             .map(|e| e.chunk_text.clone())
             .collect();
-        if let Ok(embeddings) = provider.embed_batch(&probe_texts).await
+        if let Ok(embeddings) = provider.embed_batch_as(alias, &probe_texts).await
             && let Some(first_emb) = embeddings.first()
         {
             let d = first_emb.len();
@@ -170,6 +176,7 @@ impl SurrealOutput {
 
         let group = group.to_string();
         let model = config.model.clone();
+        let alias = config.alias_for("document").to_string();
 
         for (batch_idx, batch) in batches.into_iter().enumerate() {
             let provider = provider.clone();
@@ -178,12 +185,13 @@ impl SurrealOutput {
             let semaphore = semaphore.clone();
             let group = group.clone();
             let model = model.clone();
+            let alias = alias.clone();
 
             tasks.spawn(async move {
                 let _permit = semaphore.acquire().await;
                 let texts: Vec<String> = batch.iter().map(|e| e.chunk_text.clone()).collect();
                 let start = std::time::Instant::now();
-                let embeddings = match provider.embed_batch(&texts).await {
+                let embeddings = match provider.embed_batch_as(&alias, &texts).await {
                     Ok(e) => {
                         monitor.record_success(start.elapsed());
                         e

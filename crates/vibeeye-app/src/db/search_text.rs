@@ -39,7 +39,12 @@ impl DbClient {
     ) -> Result<Vec<crate::db::models::VectorResult>> {
         let config = crate::config::embeddings::load_embedding_config()?;
         let provider = crate::embed::EmbeddingProvider::new(&config)?;
-        let embedding = provider.embed_single(query).await?;
+        let embedding = provider
+            .embed_single_as(
+                config.alias_for(crate::embed::EmbeddingRole::Query.key()),
+                query,
+            )
+            .await?;
         self.knn_search(group, &embedding, limit).await
     }
 
@@ -54,7 +59,12 @@ impl DbClient {
     ) -> Result<Vec<crate::db::models::HybridResult>> {
         let config = crate::config::embeddings::load_embedding_config()?;
         let provider = crate::embed::EmbeddingProvider::new(&config)?;
-        let embedding = provider.embed_single(query).await?;
+        let embedding = provider
+            .embed_single_as(
+                config.alias_for(crate::embed::EmbeddingRole::Query.key()),
+                query,
+            )
+            .await?;
         match mode {
             HybridMode::Cascade => {
                 self.hybrid_search(group, query, &embedding, bm25_limit, limit)

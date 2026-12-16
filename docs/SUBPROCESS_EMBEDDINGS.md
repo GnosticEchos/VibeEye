@@ -35,6 +35,21 @@ request_timeout_ms = 60000      # default
 max_restarts = 3               # default; a rolling window, reset after healthy requests
 ```
 
+Optional per-role aliases (which model a call belongs to):
+
+```toml
+[embeddings.roles]
+document = "research"
+query = "research"    # must equal document: query and document vectors are compared
+route = "decision"    # may differ: classification/routing only
+```
+
+Unset roles use `model`. A `query`/`document` split is refused at provider
+construction, as is an unknown role or an empty alias. VibeEye resolves the
+alias at each call site and passes it through `embed_batch_as` /
+`embed_single_as`; the subprocess provider puts it in the request and rejects a
+response whose echoed model disagrees.
+
 Existing fields keep their meaning: `context_window`, `dimensions`,
 `chunk_size`, `chunk_overlap`, `embed_concurrency`, `model`.
 `endpoint`/`endpoints`/`api_key` are ignored for this provider.

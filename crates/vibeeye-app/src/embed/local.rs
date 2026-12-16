@@ -59,6 +59,15 @@ impl LocalProvider {
         })
     }
 
+    /// Role routing: the local backend has one loaded model, so a different
+    /// alias is only noted (never silently changes the embedding space).
+    pub async fn embed_batch_as(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        if model != self.model_id {
+            tracing::debug!(requested = model, loaded = %self.model_id, "local provider ignores alias");
+        }
+        self.embed_batch(texts).await
+    }
+
     async fn inner(&self) -> Result<&Arc<Inner>> {
         self.inner
             .get_or_try_init(|| async {

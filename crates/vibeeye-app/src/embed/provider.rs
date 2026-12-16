@@ -75,12 +75,17 @@ impl HttpProvider {
     /// Embed a batch of texts in a single HTTP request.
     /// Retries with exponential backoff on transient failures.
     pub async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.embed_batch_as(&self.model, texts).await
+    }
+
+    /// Embeds a batch with an explicit model alias (role routing).
+    pub async fn embed_batch_as(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
 
         let req = EmbeddingRequest {
-            model: self.model.clone(),
+            model: model.to_string(),
             input: texts.to_vec(),
         };
 
@@ -137,7 +142,12 @@ impl HttpProvider {
 
     /// Embed a single text.
     pub async fn embed_single(&self, text: &str) -> Result<Vec<f32>> {
-        let mut batch = self.embed_batch(&[text.to_string()]).await?;
+        self.embed_single_as(&self.model, text).await
+    }
+
+    /// Single-text embed with an explicit model alias.
+    pub async fn embed_single_as(&self, model: &str, text: &str) -> Result<Vec<f32>> {
+        let mut batch = self.embed_batch_as(model, &[text.to_string()]).await?;
         batch
             .pop()
             .ok_or_else(|| anyhow::anyhow!("empty embedding response"))

@@ -25,6 +25,25 @@ pub use local::LocalProvider;
 
 use anyhow::Result;
 
+/// Which embedding space a call belongs to. `Query` and `Document` must
+/// resolve to the same alias; `Route` may use a different (cheaper) model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddingRole {
+    Document,
+    Query,
+    Route,
+}
+
+impl EmbeddingRole {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Document => "document",
+            Self::Query => "query",
+            Self::Route => "route",
+        }
+    }
+}
+
 /// Backend-agnostic embedding provider.
 #[derive(Clone)]
 pub enum EmbeddingProvider {
@@ -38,6 +57,7 @@ pub enum EmbeddingProvider {
 impl EmbeddingProvider {
     /// Construct the provider selected by `config.provider`.
     pub fn new(config: &crate::config::embeddings::EmbeddingConfig) -> Result<Self> {
+        config.validate_roles().map_err(anyhow::Error::msg)?;
         let provider = config.provider.to_ascii_lowercase();
         if matches!(provider.as_str(), "subprocess" | "osmos" | "embed") {
             return Ok(Self::Subprocess(SubprocessProvider::new(config)?));
@@ -65,6 +85,27 @@ impl EmbeddingProvider {
             Self::Local(p) => p.embed_batch(texts).await,
             Self::Subprocess(p) => p.embed_batch(texts).await,
         }
+    }
+
+    /// Embed a batch with an explicit model alias (role routing).
+    pub async fn embed_batch_as(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        match self {
+            Self::Http(p) => p.embed_batch_as(model, texts).await,
+            #[cfg(feature = "fastembed-embed")]
+            Self::Local(p) => p.embed_batch_as(model, texts).await,
+            Self::Subprocess(p) => p.embed_batch_as(model, texts).await,
+        }
+    }
+
+    /// Embed a single text with an explicit model alias.
+    pub async fn embed_single_as(&self, model: &str, text: &str) -> Result<Vec<f32>> {
+        let mut v = self.embed_batch_as(model, &[text.to_string()]).await?;
+        anyhow::ensure!(
+            v.len() == 1,
+            "provider returned {} embeddings for one text",
+            v.len()
+        );
+        Ok(v.remove(0))
     }
 
     /// Embed a single text.

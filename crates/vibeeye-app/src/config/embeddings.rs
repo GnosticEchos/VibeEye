@@ -53,6 +53,12 @@ pub struct EmbeddingConfig {
     /// requests.
     #[serde(default)]
     pub max_restarts: Option<u32>,
+
+    /// Per-role model aliases: `document`, `query`, `route`. Unset roles use
+    /// `model`. `query` and `document` must resolve to the same alias (their
+    /// vectors are compared); `route` may differ.
+    #[serde(default)]
+    pub roles: Option<std::collections::HashMap<String, String>>,
 }
 
 impl EmbeddingConfig {
@@ -101,6 +107,41 @@ impl EmbeddingConfig {
 
     pub fn max_restarts(&self) -> u32 {
         self.max_restarts.unwrap_or(3)
+    }
+
+    /// Alias for a role, falling back to `model`.
+    pub fn alias_for(&self, role: &str) -> &str {
+        self.roles
+            .as_ref()
+            .and_then(|m| m.get(role))
+            .map(String::as_str)
+            .unwrap_or(&self.model)
+    }
+
+    /// Rejects unknown roles, empty aliases, and a query/document split
+    /// (their vectors must live in the same space).
+    pub fn validate_roles(&self) -> Result<(), String> {
+        let Some(roles) = &self.roles else {
+            return Ok(());
+        };
+        for (role, alias) in roles {
+            if !matches!(role.as_str(), "document" | "query" | "route") {
+                return Err(format!(
+                    "unknown embeddings role '{role}' (expected document, query, route)"
+                ));
+            }
+            if alias.trim().is_empty() {
+                return Err(format!("embeddings role '{role}' has an empty alias"));
+            }
+        }
+        if self.alias_for("query") != self.alias_for("document") {
+            return Err(format!(
+                "query alias '{}' must match document alias '{}': their vectors are compared",
+                self.alias_for("query"),
+                self.alias_for("document")
+            ));
+        }
+        Ok(())
     }
 
     /// Return all endpoint URLs for load balancing.
@@ -220,5 +261,37 @@ mod tests {
             interpolate_env_vars("key=${DEFINITELY_NOT_SET_VAR_42}"),
             "key="
         );
+    }
+    #[test]
+    fn roles_resolve_and_validate() {
+        let mut c = EmbeddingConfig {
+            model: "decision".into(),
+            ..Default::default()
+        };
+        assert_eq!(c.alias_for("query"), "decision");
+        assert!(c.validate_roles().is_ok());
+
+        c.roles = Some(
+            [
+                ("document".to_string(), "research".to_string()),
+                ("query".to_string(), "research".to_string()),
+                ("route".to_string(), "decision".to_string()),
+            ]
+            .into(),
+        );
+        assert!(c.validate_roles().is_ok());
+        assert_eq!(c.alias_for("route"), "decision");
+        assert_eq!(c.alias_for("document"), "research");
+
+        // query/document must share a space
+        c.roles
+            .as_mut()
+            .unwrap()
+            .insert("query".into(), "decision".into());
+        assert!(c.validate_roles().unwrap_err().contains("must match"));
+
+        // unknown role
+        c.roles = Some([("bogus".to_string(), "x".to_string())].into());
+        assert!(c.validate_roles().unwrap_err().contains("unknown"));
     }
 }

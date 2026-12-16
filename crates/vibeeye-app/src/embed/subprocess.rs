@@ -191,8 +191,14 @@ impl SubprocessProvider {
         })
     }
 
-    /// Embeds a batch. Serialized per child: one write, one read.
+    /// Embeds a batch with the default alias. Serialized per child.
     pub async fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.embed_batch_as(&self.model, texts).await
+    }
+
+    /// Embeds a batch for an explicit alias. Serialized per child: one write,
+    /// one read.
+    pub async fn embed_batch_as(&self, model: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
@@ -210,11 +216,7 @@ impl SubprocessProvider {
         if let Some(io) = st.io.as_ref() {
             io.current_id.store(id, Ordering::Relaxed);
         }
-        let line = serde_json::to_string(&Request {
-            id,
-            model: &self.model,
-            texts,
-        })? + "\n";
+        let line = serde_json::to_string(&Request { id, model, texts })? + "\n";
 
         let started = st.started;
         let bounded = {
@@ -278,7 +280,13 @@ impl SubprocessProvider {
             );
             return self.fail(&mut st, e).await;
         }
-        let _ = resp.model;
+        if !resp.model.is_empty() && resp.model != model {
+            let e = anyhow::anyhow!(
+                "child answered for model '{}', requested '{model}'",
+                resp.model
+            );
+            return self.fail(&mut st, e).await;
+        }
 
         st.started = true;
         st.healthy += 1;
@@ -352,6 +360,16 @@ mod tests {
         let p = SubprocessProvider::new(&c).unwrap();
         let err = p.embed_batch(&["x".to_string()]).await.unwrap_err();
         assert!(err.to_string().contains("timed out"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn model_echo_mismatch_is_rejected() {
+        let p = SubprocessProvider::new(&cfg(&["-c", ECHO_ID])).unwrap();
+        let err = p
+            .embed_batch_as("other", &["x".to_string()])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("answered for model"), "{err}");
     }
 
     #[tokio::test]
