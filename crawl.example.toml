@@ -109,6 +109,8 @@ surrealdb_db = "crawl"
 #   "openai-compatible" — any /v1/embeddings API (Ollama, llama.cpp, FLM, OpenAI)
 #   "fastembed"         — in-process CPU inference (aliases: "local", "candle");
 #                         requires the fastembed-embed build feature
+#   "subprocess"        — a local embed-osmos / embed-vulkan child over stdio
+#                         (aliases: "osmos", "embed"); see the block below
 provider = "openai-compatible"
 
 # HTTP endpoint for the embeddings API.
@@ -175,6 +177,43 @@ embed_concurrency = 4
 # CPU-only (Candle).  Weights download on first use into FASTEMBED_CACHE_DIR.
 # The bert-text backend needs ABSOLUTE position embeddings: ALiBi models
 # (jina-v2/v3) and NomicBert models fail with an actionable error.
+
+
+# ── Subprocess embeddings (osmos-embed) ─────────────────────────────────────
+#
+# Local GPU embeddings with no HTTP server and no in-process ML runtime:
+# VibeEye supervises an embed-osmos / embed-vulkan child over stdin/stdout.
+# Requires the `embeddings` feature (no extra feature).
+#
+# [global.embeddings]
+# provider = "subprocess"          # aliases: "osmos", "embed"
+# binary = "/usr/local/bin/embed-osmos"   # PATH name or absolute path
+# model = "decision"               # alias sent in every request
+# args = [                         # opaque argv; framing flags are refused
+#   "--tokenizer", "/opt/osmos/models/qwen3-embedding-0.6b/tokenizer.json",
+#   "--model", "decision=/opt/osmos/models/qwen3-embedding-0.6b/Qwen3-Embedding-0.6B-Q8_0.gguf",
+# ]
+# dimensions = 1024                # decision 1024, research 2560
+# context_window = 32768
+# chunk_size = 512
+# chunk_overlap = 50
+# embed_concurrency = 4
+# # Model-specific retrieval instruction, queries only (never documents):
+# query_instruction = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
+# # startup_timeout_ms = 10000     # bounds the first request
+# # request_timeout_ms = 60000
+# # max_restarts = 3               # rolling window, resets after healthy requests
+#
+# # Optional role routing. document and query MUST match (their vectors are
+# # compared); route may use a different, cheaper model.
+# # [global.embeddings.roles]
+# # document = "research"
+# # query = "research"
+# # route = "decision"
+#
+# The child is spawned lazily, kept resident, restarted with backoff on failure,
+# and killed at shutdown. One request is written and one response read. Models,
+# tokenizer.json and the binary itself are not managed by VibeEye.
 
 
 # ── Environment variables ───────────────────────────────────────────────────
