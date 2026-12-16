@@ -103,3 +103,11 @@ required-features = ["servo"]
 [[test]]
 name = "subprocess_live"
 required-features = ["embeddings"]
+
+[[test]]
+name = "range_probe"
+required-features = ["surrealdb"]
+
+[[test]]
+name = "fastembed_live"
+required-features = ["fastembed-embed"]

@@ -171,6 +171,7 @@ async fn test_full_pipeline() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "embeddings")]
 #[tokio::test]
 async fn test_reset_all_leaves_clean_slate() -> Result<()> {
     let db = DbClient::connect_mem().await?;
@@ -193,6 +194,7 @@ async fn test_reset_all_leaves_clean_slate() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "embeddings")]
 #[tokio::test]
 async fn test_prune_crawl_attempts_removes_old_rows() -> Result<()> {
     let db = DbClient::connect_mem().await?;

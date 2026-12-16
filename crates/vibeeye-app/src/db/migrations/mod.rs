@@ -119,16 +119,60 @@ pub async fn run_all(db: &Surreal<Any>) -> Result<()> {
                      UPSERT db_metadata:schema_version SET key = 'schema_version', value = $version, updated_at = time::now();
                      COMMIT;"
                 );
-                let response = db
-                    .query(statement)
-                    .bind(("version", name.to_string()))
-                    .await?;
-                response.check()?;
+                apply_transaction(db, name, &statement).await?;
             }
         }
     }
 
     Ok(())
+}
+
+/// Apply one migration block, retrying when the commit loses a race.
+///
+/// The datastore runs its own maintenance tasks (MVCC garbage collection and
+/// cleanup) while migrations write, so a commit can be rejected with a
+/// retryable transaction conflict. The block rolled back as a whole, so
+/// replaying it is safe; only conflicts are retried. Any other failure is
+/// reported with every statement error, including the COMMIT row's real cause,
+/// which `QueryResponse::check` would hide behind the earlier "not executed"
+/// slots.
+async fn apply_transaction(db: &Surreal<Any>, name: &str, statement: &str) -> Result<()> {
+    const MAX_ATTEMPTS: u32 = 5;
+
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let mut response = db
+            .query(statement)
+            .bind(("version", name.to_string()))
+            .await?;
+        let errors = response.take_errors();
+        if errors.is_empty() {
+            return Ok(());
+        }
+
+        let retryable = errors.values().any(|error| {
+            matches!(
+                error.query_details(),
+                Some(surrealdb::types::QueryError::TransactionConflict)
+            )
+        });
+        if retryable && attempt < MAX_ATTEMPTS {
+            tokio::time::sleep(std::time::Duration::from_millis(25 * u64::from(attempt))).await;
+            continue;
+        }
+
+        let mut keys: Vec<_> = errors.keys().copied().collect();
+        keys.sort_unstable();
+        let messages: Vec<String> = keys
+            .iter()
+            .map(|key| format!("#{key}: {}", errors[key]))
+            .collect();
+        return Err(anyhow::anyhow!(
+            "migration {name} failed: {}",
+            messages.join(" | ")
+        ));
+    }
 }
 
 async fn get_version(db: &Surreal<Any>) -> Result<String> {

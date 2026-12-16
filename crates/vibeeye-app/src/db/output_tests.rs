@@ -24,6 +24,7 @@ fn result(url: &str, links: Vec<String>, error: Option<String>) -> CrawlResult {
     }
 }
 
+#[cfg(feature = "servo")]
 #[tokio::test]
 async fn test_layer2_skip_on_matching_hash_and_pipeline() -> anyhow::Result<()> {
     let client = DbClient::connect_mem().await?;
