@@ -15,6 +15,9 @@
 mod provider;
 pub use provider::HttpProvider;
 
+mod subprocess;
+pub use subprocess::SubprocessProvider;
+
 #[cfg(feature = "fastembed-embed")]
 mod local;
 #[cfg(feature = "fastembed-embed")]
@@ -28,15 +31,18 @@ pub enum EmbeddingProvider {
     Http(HttpProvider),
     #[cfg(feature = "fastembed-embed")]
     Local(LocalProvider),
+    /// A local long-lived child process (embed-osmos / embed-vulkan).
+    Subprocess(SubprocessProvider),
 }
 
 impl EmbeddingProvider {
     /// Construct the provider selected by `config.provider`.
     pub fn new(config: &crate::config::embeddings::EmbeddingConfig) -> Result<Self> {
-        let is_local = matches!(
-            config.provider.to_ascii_lowercase().as_str(),
-            "fastembed" | "local" | "candle"
-        );
+        let provider = config.provider.to_ascii_lowercase();
+        if matches!(provider.as_str(), "subprocess" | "osmos" | "embed") {
+            return Ok(Self::Subprocess(SubprocessProvider::new(config)?));
+        }
+        let is_local = matches!(provider.as_str(), "fastembed" | "local" | "candle");
         #[cfg(feature = "fastembed-embed")]
         if is_local {
             return Ok(Self::Local(LocalProvider::new(config)?));
@@ -57,6 +63,7 @@ impl EmbeddingProvider {
             Self::Http(p) => p.embed_batch(texts).await,
             #[cfg(feature = "fastembed-embed")]
             Self::Local(p) => p.embed_batch(texts).await,
+            Self::Subprocess(p) => p.embed_batch(texts).await,
         }
     }
 
@@ -66,6 +73,15 @@ impl EmbeddingProvider {
             Self::Http(p) => p.embed_single(text).await,
             #[cfg(feature = "fastembed-embed")]
             Self::Local(p) => p.embed_single(text).await,
+            Self::Subprocess(p) => {
+                let mut v = p.embed_batch(&[text.to_string()]).await?;
+                anyhow::ensure!(
+                    v.len() == 1,
+                    "subprocess returned {} embeddings for one text",
+                    v.len()
+                );
+                Ok(v.remove(0))
+            }
         }
     }
 }

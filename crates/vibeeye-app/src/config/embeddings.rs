@@ -28,6 +28,31 @@ pub struct EmbeddingConfig {
     pub chunk_overlap: Option<usize>,
     /// Max concurrent embedding requests (default: 4).
     pub embed_concurrency: Option<usize>,
+
+    // ---- subprocess provider (`provider = "subprocess"`) ----
+    /// Binary path or PATH name (e.g. "embed-osmos").
+    #[serde(default)]
+    pub binary: Option<String>,
+    /// Extra argv passed verbatim. Must not change stdin/stdout framing
+    /// (`-f`/`--file`, `--format`, `--binary`); VibeEye appends nothing.
+    #[serde(default)]
+    pub args: Option<Vec<String>>,
+    /// Wire protocol: "jsonl" (v1) or the reserved "binary".
+    #[serde(default)]
+    pub protocol: Option<String>,
+    /// Reserved handshake version for the binary protocol.
+    #[serde(default)]
+    pub protocol_version: Option<u32>,
+    /// Bound on spawn + first response, ms. 0 disables the startup bound.
+    #[serde(default)]
+    pub startup_timeout_ms: Option<u64>,
+    /// Per-request timeout, ms (default 60000).
+    #[serde(default)]
+    pub request_timeout_ms: Option<u64>,
+    /// Restart budget in a rolling window (default 3); resets after healthy
+    /// requests.
+    #[serde(default)]
+    pub max_restarts: Option<u32>,
 }
 
 impl EmbeddingConfig {
@@ -49,6 +74,33 @@ impl EmbeddingConfig {
     /// Embedding concurrency with default.
     pub fn embed_concurrency(&self) -> usize {
         self.embed_concurrency.unwrap_or(4).max(1)
+    }
+
+    pub fn binary(&self) -> Option<&str> {
+        self.binary.as_deref()
+    }
+
+    pub fn args(&self) -> &[String] {
+        self.args.as_deref().unwrap_or(&[])
+    }
+
+    pub fn protocol(&self) -> &str {
+        self.protocol.as_deref().unwrap_or("jsonl")
+    }
+
+    pub fn request_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.request_timeout_ms.unwrap_or(60_000))
+    }
+
+    pub fn startup_timeout(&self) -> Option<std::time::Duration> {
+        match self.startup_timeout_ms {
+            Some(0) | None => None,
+            Some(ms) => Some(std::time::Duration::from_millis(ms)),
+        }
+    }
+
+    pub fn max_restarts(&self) -> u32 {
+        self.max_restarts.unwrap_or(3)
     }
 
     /// Return all endpoint URLs for load balancing.

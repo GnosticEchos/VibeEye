@@ -30,7 +30,7 @@ dimensions = 1024              # optional; cross-checked against the response di
 chunk_size = 512
 chunk_overlap = 50
 embed_concurrency = 4
-startup_timeout_ms = 10000      # default; 0 = eager spawn at construction
+startup_timeout_ms = 10000      # default; bounds the first request (0 = request_timeout)
 request_timeout_ms = 60000      # default
 max_restarts = 3               # default; a rolling window, reset after healthy requests
 ```
@@ -50,8 +50,9 @@ the child is ROCm, Vulkan, or a test stub. Two guards on `args`:
 
 ## Process lifecycle
 
-- One child per `SubprocessProvider`, spawned lazily on the first embed (or
-  eagerly at construction when `startup_timeout_ms > 0`).
+- One child per `SubprocessProvider`, spawned lazily on the first embed. The
+  first request (spawn + first response) is bounded by `startup_timeout_ms`,
+  falling back to `request_timeout_ms` when unset or 0.
 - `stdin`/`stdout` are piped; the child's `stderr` is forwarded to VibeEye's
   tracing at `debug` tagged with the in-flight request id (engine diagnostics
   stay visible without flooding `info`).
