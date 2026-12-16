@@ -42,7 +42,7 @@ impl DbClient {
         let embedding = provider
             .embed_single_as(
                 config.alias_for(crate::embed::EmbeddingRole::Query.key()),
-                query,
+                &config.query_text(query),
             )
             .await?;
         self.knn_search(group, &embedding, limit).await
@@ -62,7 +62,7 @@ impl DbClient {
         let embedding = provider
             .embed_single_as(
                 config.alias_for(crate::embed::EmbeddingRole::Query.key()),
-                query,
+                &config.query_text(query),
             )
             .await?;
         match mode {

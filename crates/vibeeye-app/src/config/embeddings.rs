@@ -54,6 +54,12 @@ pub struct EmbeddingConfig {
     #[serde(default)]
     pub max_restarts: Option<u32>,
 
+    /// Prefix prepended to queries only (never documents). Model-specific,
+    /// e.g. Qwen3-Embedding's "Instruct: ...\nQuery: " or bge's
+    /// "Represent this sentence for searching relevant passages: ".
+    #[serde(default)]
+    pub query_instruction: Option<String>,
+
     /// Per-role model aliases: `document`, `query`, `route`. Unset roles use
     /// `model`. `query` and `document` must resolve to the same alias (their
     /// vectors are compared); `route` may differ.
@@ -107,6 +113,16 @@ impl EmbeddingConfig {
 
     pub fn max_restarts(&self) -> u32 {
         self.max_restarts.unwrap_or(3)
+    }
+
+    /// The text a query is embedded from: instruction prefix (if any) + query.
+    pub fn query_text<'a>(&self, query: &'a str) -> std::borrow::Cow<'a, str> {
+        match &self.query_instruction {
+            Some(prefix) if !prefix.is_empty() => {
+                std::borrow::Cow::Owned(format!("{prefix}{query}"))
+            }
+            _ => std::borrow::Cow::Borrowed(query),
+        }
     }
 
     /// Alias for a role, falling back to `model`.
@@ -293,5 +309,17 @@ mod tests {
         // unknown role
         c.roles = Some([("bogus".to_string(), "x".to_string())].into());
         assert!(c.validate_roles().unwrap_err().contains("unknown"));
+    }
+
+    #[test]
+    fn query_instruction_is_query_only() {
+        let mut c = EmbeddingConfig {
+            model: "decision".into(),
+            ..Default::default()
+        };
+        assert_eq!(c.query_text("hello"), "hello");
+        c.query_instruction = Some("Instruct: retrieve\nQuery: ".into());
+        assert_eq!(c.query_text("hello"), "Instruct: retrieve\nQuery: hello");
+        // documents are embedded through the plain text path, never query_text
     }
 }
